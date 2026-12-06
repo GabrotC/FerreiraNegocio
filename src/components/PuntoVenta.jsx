@@ -1,20 +1,36 @@
-import { useState } from 'react';
-import { Search, ShoppingCart, Plus, Minus, Trash2, CheckCircle2, AlertCircle } from 'lucide-react';
+import { useState, useMemo } from 'react';
+import {
+  Search, ShoppingCart, Plus, Minus, Trash2, CheckCircle2, AlertCircle, Image as ImageIcon, X,
+} from 'lucide-react';
 
 export default function PuntoVenta({ productos, usuarioActual, onRegistrarVenta }) {
   const [busqueda, setBusqueda] = useState('');
+  const [filtroMarca, setFiltroMarca] = useState('todas');
   const [carrito, setCarrito] = useState([]);
   const [procesando, setProcesando] = useState(false);
+  const [fotoAmpliada, setFotoAmpliada] = useState(null);
   const [mensaje, setMensaje] = useState({ tipo: '', texto: '' });
 
+  const marcasDisponibles = useMemo(() => {
+    return [
+      ...new Set(productos.map((p) => (p.marca || '').trim()).filter(Boolean)),
+    ].sort((a, b) => a.localeCompare(b));
+  }, [productos]);
+
   const q = busqueda.trim().toLowerCase();
-  const productosFiltrados = productos.filter(
-    (p) =>
+  const productosFiltrados = productos.filter((p) => {
+    const coincideTexto =
       !q ||
       p.nombre.toLowerCase().includes(q) ||
+      (p.referencia || '').toLowerCase().includes(q) ||
+      (p.marca || '').toLowerCase().includes(q) ||
       (p.categoria || '').toLowerCase().includes(q) ||
-      (p.descripcion || '').toLowerCase().includes(q)
-  );
+      (p.descripcion || '').toLowerCase().includes(q);
+
+    if (!coincideTexto) return false;
+    if (filtroMarca !== 'todas' && (p.marca || '').trim() !== filtroMarca) return false;
+    return true;
+  });
 
   const agregarAlCarrito = (producto) => {
     if (producto.stock <= 0) return;
@@ -95,20 +111,35 @@ export default function PuntoVenta({ productos, usuarioActual, onRegistrarVenta 
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 space-y-4">
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-            <input
-              type="text"
-              placeholder="Buscar producto por nombre, categoría o característica..."
-              value={busqueda}
-              onChange={(e) => setBusqueda(e.target.value)}
-              className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+              <input
+                type="text"
+                placeholder="Buscar por nombre, referencia, marca o característica..."
+                value={busqueda}
+                onChange={(e) => setBusqueda(e.target.value)}
+                className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+            </div>
+
+            <select
+              value={filtroMarca}
+              onChange={(e) => setFiltroMarca(e.target.value)}
+              className="px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 sm:w-48"
+            >
+              <option value="todas">Todas las marcas</option>
+              {marcasDisponibles.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
           </div>
 
           {productosFiltrados.length === 0 ? (
             <div className="bg-white p-8 rounded-xl border border-slate-200 text-center text-sm text-slate-400">
-              No se encontraron productos disponibles.
+              No se encontraron productos con ese criterio.
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -124,27 +155,58 @@ export default function PuntoVenta({ productos, usuarioActual, onRegistrarVenta 
                       agotado ? 'border-red-200 opacity-70' : 'border-slate-200 hover:border-indigo-300'
                     }`}
                   >
-                    <div>
-                      <div className="flex justify-between items-start gap-2">
-                        <div>
-                          <span className="text-xs font-medium text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-full">
-                            {prod.categoria || 'General'}
-                          </span>
-                          <h3 className="font-semibold text-slate-800 mt-1.5">{prod.nombre}</h3>
+                    <div className="flex gap-3">
+                      {prod.foto_url ? (
+                        <button
+                          type="button"
+                          onClick={() => setFotoAmpliada(prod)}
+                          className="shrink-0 cursor-pointer"
+                          title="Ampliar foto"
+                        >
+                          <img
+                            src={prod.foto_url}
+                            alt={prod.nombre}
+                            className="w-16 h-16 rounded-lg object-cover border border-slate-200 hover:opacity-85 transition"
+                          />
+                        </button>
+                      ) : (
+                        <div className="w-16 h-16 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400 shrink-0">
+                          <ImageIcon className="w-6 h-6" />
                         </div>
-                        <span className="text-lg font-bold text-slate-900 shrink-0">
-                          ${Number(prod.precio).toFixed(2)}
-                        </span>
-                      </div>
-
-                      {prod.descripcion && (
-                        <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
-                          {prod.descripcion}
-                        </p>
                       )}
+
+                      <div className="flex-1 min-w-0">
+                        <div className="flex justify-between items-start gap-2">
+                          <div className="flex flex-wrap gap-1">
+                            {prod.referencia && (
+                              <span className="font-mono text-[10px] font-semibold bg-slate-800 text-white px-1.5 py-0.5 rounded">
+                                {prod.referencia}
+                              </span>
+                            )}
+                            {prod.marca && (
+                              <span className="text-[11px] font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-full">
+                                {prod.marca}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-base font-bold text-slate-900 shrink-0">
+                            ${Number(prod.precio).toFixed(2)}
+                          </span>
+                        </div>
+
+                        <h3 className="font-semibold text-slate-800 text-sm mt-1 leading-snug">
+                          {prod.nombre}
+                        </h3>
+
+                        {prod.descripcion && (
+                          <p className="text-xs text-slate-500 mt-1 line-clamp-2">
+                            {prod.descripcion}
+                          </p>
+                        )}
+                      </div>
                     </div>
 
-                    <div className="flex items-center justify-between mt-4 pt-3 border-t border-slate-100">
+                    <div className="flex items-center justify-between mt-3 pt-3 border-t border-slate-100">
                       {agotado ? (
                         <span className="text-xs font-semibold text-red-600 bg-red-50 px-2.5 py-1 rounded-md">
                           Agotado en almacén
@@ -177,6 +239,7 @@ export default function PuntoVenta({ productos, usuarioActual, onRegistrarVenta 
           )}
         </div>
 
+        {/* Carrito */}
         <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm h-fit sticky top-6">
           <div className="flex items-center gap-2 pb-3 border-b border-slate-200">
             <ShoppingCart className="w-5 h-5 text-indigo-600" />
@@ -240,6 +303,44 @@ export default function PuntoVenta({ productos, usuarioActual, onRegistrarVenta 
           </div>
         </div>
       </div>
+
+      {/* Modal foto ampliada */}
+      {fotoAmpliada && (
+        <div
+          onClick={() => setFotoAmpliada(null)}
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl"
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200">
+              <div>
+                <h4 className="font-bold text-slate-800 text-sm">{fotoAmpliada.nombre}</h4>
+                <p className="text-xs text-slate-500">
+                  {[fotoAmpliada.referencia, fotoAmpliada.marca].filter(Boolean).join(' · ')}
+                </p>
+              </div>
+              <button
+                onClick={() => setFotoAmpliada(null)}
+                className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <img
+              src={fotoAmpliada.foto_url}
+              alt={fotoAmpliada.nombre}
+              className="w-full max-h-[70vh] object-contain bg-slate-50"
+            />
+            {fotoAmpliada.descripcion && (
+              <div className="px-4 py-3 text-xs text-slate-600 border-t border-slate-200">
+                {fotoAmpliada.descripcion}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

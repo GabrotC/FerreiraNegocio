@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useState, useMemo, useRef } from 'react';
 import {
-  Plus, ArrowDownToLine, ArrowUpFromLine, PackagePlus, Pencil, Trash2, Check, X, Search, AlertCircle, CheckCircle2,
+  Plus, ArrowDownToLine, ArrowUpFromLine, PackagePlus, Pencil, Trash2, Check, X,
+  Search, AlertCircle, CheckCircle2, Upload, Image as ImageIcon,
 } from 'lucide-react';
 
 export default function Inventario({
@@ -14,18 +15,31 @@ export default function Inventario({
 }) {
   const [busqueda, setBusqueda] = useState('');
   const [filtro, setFiltro] = useState('todos');
+  const [filtroMarca, setFiltroMarca] = useState('todas');
+
   const [nuevo, setNuevo] = useState({
+    referencia: '',
     nombre: '',
+    marca: '',
     categoria: 'General',
     descripcion: '',
     precio: '',
     stock: '',
     stock_minimo: '5',
   });
+  const [archivoFoto, setArchivoFoto] = useState(null);
+  const [previewFoto, setPreviewFoto] = useState('');
+  const inputFotoRef = useRef(null);
+
   const [entradaProd, setEntradaProd] = useState(null);
   const [cantEntrada, setCantEntrada] = useState('');
   const [motivoEntrada, setMotivoEntrada] = useState('Reposición de proveedor');
+
   const [editando, setEditando] = useState(null);
+  const [editArchivoFoto, setEditArchivoFoto] = useState(null);
+  const [editPreviewFoto, setEditPreviewFoto] = useState('');
+
+  const [fotoAmpliada, setFotoAmpliada] = useState(null);
   const [guardando, setGuardando] = useState(false);
   const [aviso, setAviso] = useState({ tipo: '', texto: '' });
 
@@ -34,44 +48,80 @@ export default function Inventario({
     setTimeout(() => setAviso({ tipo: '', texto: '' }), 4500);
   };
 
+  const marcasDisponibles = useMemo(() => {
+    return [
+      ...new Set(productos.map((p) => (p.marca || '').trim()).filter(Boolean)),
+    ].sort((a, b) => a.localeCompare(b));
+  }, [productos]);
+
   const texto = busqueda.trim().toLowerCase();
 
   const productosFiltrados = productos.filter((p) => {
     const coincideTexto =
       !texto ||
       p.nombre.toLowerCase().includes(texto) ||
+      (p.referencia || '').toLowerCase().includes(texto) ||
+      (p.marca || '').toLowerCase().includes(texto) ||
       (p.categoria || '').toLowerCase().includes(texto) ||
       (p.descripcion || '').toLowerCase().includes(texto);
 
     if (!coincideTexto) return false;
+    if (filtroMarca !== 'todas' && (p.marca || '').trim() !== filtroMarca) return false;
     if (filtro === 'disponible') return p.stock > p.stock_minimo;
     if (filtro === 'bajo') return p.stock > 0 && p.stock <= p.stock_minimo;
     if (filtro === 'agotado') return p.stock === 0;
     return true;
   });
 
+  const handleSeleccionarFoto = (e, modoEdicion = false) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      mostrarAviso('error', 'La imagen supera 5 MB. Elige una foto más ligera.');
+      return;
+    }
+    const urlTemporal = URL.createObjectURL(file);
+    if (modoEdicion) {
+      setEditArchivoFoto(file);
+      setEditPreviewFoto(urlTemporal);
+    } else {
+      setArchivoFoto(file);
+      setPreviewFoto(urlTemporal);
+    }
+  };
+
   const handleCrear = async (e) => {
     e.preventDefault();
     if (!nuevo.nombre.trim() || !nuevo.precio || guardando) return;
     setGuardando(true);
+
     const res = await onCrearProducto({
+      referencia: nuevo.referencia.trim().toUpperCase(),
       nombre: nuevo.nombre.trim(),
+      marca: nuevo.marca.trim(),
       categoria: nuevo.categoria.trim() || 'General',
       descripcion: nuevo.descripcion.trim(),
       precio: parseFloat(nuevo.precio),
       stockInicial: parseInt(nuevo.stock || '0', 10),
       stock_minimo: parseInt(nuevo.stock_minimo || '5', 10),
+      archivoFoto,
     });
+
     if (res?.ok) {
       mostrarAviso('ok', `Producto "${nuevo.nombre.trim()}" agregado al inventario.`);
       setNuevo({
+        referencia: '',
         nombre: '',
+        marca: '',
         categoria: 'General',
         descripcion: '',
         precio: '',
         stock: '',
         stock_minimo: '5',
       });
+      setArchivoFoto(null);
+      setPreviewFoto('');
+      if (inputFotoRef.current) inputFotoRef.current.value = '';
     } else {
       mostrarAviso('error', res?.error || 'Error al guardar el producto');
     }
@@ -99,19 +149,38 @@ export default function Inventario({
     setGuardando(false);
   };
 
+  const iniciarEdicion = (prod) => {
+    setEditando({ ...prod });
+    setEditArchivoFoto(null);
+    setEditPreviewFoto(prod.foto_url || '');
+  };
+
+  const cancelarEdicion = () => {
+    setEditando(null);
+    setEditArchivoFoto(null);
+    setEditPreviewFoto('');
+  };
+
   const handleGuardarEdicion = async () => {
     if (!editando || guardando) return;
     setGuardando(true);
-    const res = await onActualizarProducto(editando.id, {
-      nombre: editando.nombre.trim(),
-      categoria: editando.categoria.trim() || 'General',
-      descripcion: (editando.descripcion || '').trim(),
-      precio: parseFloat(editando.precio),
-      stock_minimo: parseInt(editando.stock_minimo || '5', 10),
-    });
+    const res = await onActualizarProducto(
+      editando.id,
+      {
+        referencia: (editando.referencia || '').trim().toUpperCase(),
+        nombre: editando.nombre.trim(),
+        marca: (editando.marca || '').trim(),
+        categoria: (editando.categoria || '').trim() || 'General',
+        descripcion: (editando.descripcion || '').trim(),
+        precio: parseFloat(editando.precio),
+        stock_minimo: parseInt(editando.stock_minimo || '5', 10),
+        foto_url: editando.foto_url || '',
+      },
+      editArchivoFoto
+    );
     if (res?.ok) {
       mostrarAviso('ok', 'Producto actualizado.');
-      setEditando(null);
+      cancelarEdicion();
     } else {
       mostrarAviso('error', res?.error || 'Error al actualizar');
     }
@@ -130,8 +199,8 @@ export default function Inventario({
         </h2>
         <p className="text-sm text-slate-500">
           {esAdmin
-            ? 'Añade productos con sus características, edita precios y registra entradas al almacén'
-            : 'Busca productos por nombre, categoría o características para comprobar disponibilidad en tiempo real'}
+            ? 'Agrega productos con foto, referencia, marca y características; gestiona entradas y stock'
+            : 'Busca por nombre, referencia, marca o característica y revisa la foto y disponibilidad en tiempo real'}
         </p>
       </div>
 
@@ -152,6 +221,14 @@ export default function Inventario({
         </div>
       )}
 
+      {/* Autocompletado de marcas existentes */}
+      <datalist id="lista-marcas">
+        {marcasDisponibles.map((m) => (
+          <option key={m} value={m} />
+        ))}
+      </datalist>
+
+      {/* Formulario crear producto (SOLO ADMIN) */}
       {esAdmin && (
         <form
           onSubmit={handleCrear}
@@ -165,11 +242,26 @@ export default function Inventario({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
             <input
               type="text"
-              placeholder="Nombre del producto"
+              placeholder="Referencia / Código (ej: REF-001)"
+              value={nuevo.referencia}
+              onChange={(e) => setNuevo({ ...nuevo, referencia: e.target.value })}
+              className="px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+            <input
+              type="text"
+              placeholder="Nombre del producto *"
               value={nuevo.nombre}
               onChange={(e) => setNuevo({ ...nuevo, nombre: e.target.value })}
               required
               className="lg:col-span-2 px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+            <input
+              type="text"
+              list="lista-marcas"
+              placeholder="Marca (ej: Bosch, Truper)"
+              value={nuevo.marca}
+              onChange={(e) => setNuevo({ ...nuevo, marca: e.target.value })}
+              className="px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
             <input
               type="text"
@@ -182,16 +274,26 @@ export default function Inventario({
               type="number"
               step="0.01"
               min="0"
-              placeholder="Precio ($)"
+              placeholder="Precio ($) *"
               value={nuevo.precio}
               onChange={(e) => setNuevo({ ...nuevo, precio: e.target.value })}
               required
               className="px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-center">
+            <input
+              type="text"
+              placeholder="Descripción / Características (medida, color, voltaje, material...)"
+              value={nuevo.descripcion}
+              onChange={(e) => setNuevo({ ...nuevo, descripcion: e.target.value })}
+              className="lg:col-span-3 px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
             <input
               type="number"
               min="0"
-              placeholder="Stock inicial"
+              placeholder="Stock inicial *"
               value={nuevo.stock}
               onChange={(e) => setNuevo({ ...nuevo, stock: e.target.value })}
               required
@@ -206,28 +308,44 @@ export default function Inventario({
               onChange={(e) => setNuevo({ ...nuevo, stock_minimo: e.target.value })}
               className="px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
+
+            {/* Botón subir foto manual */}
+            <div className="flex items-center gap-2">
+              <label className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-lg border border-slate-300 cursor-pointer truncate">
+                <Upload className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{archivoFoto ? 'Cambiar foto' : 'Subir foto'}</span>
+                <input
+                  ref={inputFotoRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => handleSeleccionarFoto(e, false)}
+                  className="hidden"
+                />
+              </label>
+              {previewFoto && (
+                <img
+                  src={previewFoto}
+                  alt="Vista previa"
+                  className="w-9 h-9 rounded-lg object-cover border border-slate-300 shrink-0"
+                />
+              )}
+            </div>
           </div>
 
-          <div className="flex flex-col sm:flex-row gap-3">
-            <input
-              type="text"
-              placeholder="Descripción / Características (ej: 650W, color azul, marca, medida, voltaje...)"
-              value={nuevo.descripcion}
-              onChange={(e) => setNuevo({ ...nuevo, descripcion: e.target.value })}
-              className="flex-1 px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
+          <div className="flex justify-end">
             <button
               type="submit"
               disabled={guardando}
-              className="flex items-center justify-center gap-1.5 px-5 py-2 bg-indigo-600 text-white text-sm font-semibold rounded-lg hover:bg-indigo-700 disabled:bg-indigo-300 cursor-pointer shrink-0"
+              className="flex items-center justify-center gap-1.5 px-5 py-2.5 bg-indigo-600 text-white text-sm font-semibold rounded-lg hover:bg-indigo-700 disabled:bg-indigo-300 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              Agregar al Inventario
+              {guardando ? 'Guardando producto...' : 'Agregar al Inventario'}
             </button>
           </div>
         </form>
       )}
 
+      {/* Panel entrada de stock (SOLO ADMIN) */}
       {esAdmin && entradaProd && (
         <form
           onSubmit={handleGuardarEntrada}
@@ -276,16 +394,32 @@ export default function Inventario({
         </form>
       )}
 
-      <div className="flex flex-col lg:flex-row gap-3 justify-between">
-        <div className="relative flex-1 max-w-xl">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
-          <input
-            type="text"
-            placeholder="Buscar producto por nombre, categoría o característica..."
-            value={busqueda}
-            onChange={(e) => setBusqueda(e.target.value)}
-            className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-          />
+      {/* Buscador + Filtro por Marca + Filtros de stock */}
+      <div className="flex flex-col xl:flex-row gap-3 justify-between">
+        <div className="flex flex-col sm:flex-row gap-2.5 flex-1">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+            <input
+              type="text"
+              placeholder="Buscar por nombre, referencia, marca, categoría o característica..."
+              value={busqueda}
+              onChange={(e) => setBusqueda(e.target.value)}
+              className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            />
+          </div>
+
+          <select
+            value={filtroMarca}
+            onChange={(e) => setFiltroMarca(e.target.value)}
+            className="px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 sm:w-52"
+          >
+            <option value="todas">Todas las marcas</option>
+            {marcasDisponibles.map((marca) => (
+              <option key={marca} value={marca}>
+                {marca}
+              </option>
+            ))}
+          </select>
         </div>
 
         <div className="flex flex-wrap gap-2">
@@ -310,26 +444,28 @@ export default function Inventario({
         </div>
       </div>
 
+      {/* Tabla de productos */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-50 text-slate-600 uppercase text-xs">
               <tr>
-                <th className="px-5 py-3">Producto y Características</th>
-                <th className="px-5 py-3">Categoría</th>
-                <th className="px-5 py-3">Precio</th>
-                <th className="px-5 py-3">Existencia</th>
-                <th className="px-5 py-3">Estado</th>
-                {esAdmin && <th className="px-5 py-3 text-right">Acciones</th>}
+                <th className="px-4 py-3">Foto</th>
+                <th className="px-4 py-3">Producto y Características</th>
+                <th className="px-4 py-3">Marca / Cat.</th>
+                <th className="px-4 py-3">Precio</th>
+                <th className="px-4 py-3">Stock</th>
+                <th className="px-4 py-3">Estado</th>
+                {esAdmin && <th className="px-4 py-3 text-right">Acciones</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
               {productosFiltrados.length === 0 ? (
                 <tr>
-                  <td colSpan={esAdmin ? 6 : 5} className="px-5 py-8 text-center text-slate-400">
-                    {busqueda
-                      ? `No se encontró ningún producto que coincida con "${busqueda}".`
-                      : 'No hay productos en esta vista.'}
+                  <td colSpan={esAdmin ? 7 : 6} className="px-5 py-8 text-center text-slate-400">
+                    {busqueda || filtroMarca !== 'todas'
+                      ? 'No se encontró ningún producto con esos filtros.'
+                      : 'No hay productos registrados todavía.'}
                   </td>
                 </tr>
               ) : (
@@ -337,9 +473,64 @@ export default function Inventario({
                   const enEdicion = esAdmin && editando?.id === prod.id;
                   return (
                     <tr key={prod.id} className="hover:bg-slate-50 align-top">
-                      <td className="px-5 py-3 max-w-md">
+                      {/* Foto */}
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        {enEdicion ? (
+                          <div className="flex flex-col items-center gap-1.5 w-16">
+                            {editPreviewFoto ? (
+                              <img
+                                src={editPreviewFoto}
+                                alt={editando.nombre}
+                                className="w-12 h-12 rounded-lg object-cover border border-slate-300"
+                              />
+                            ) : (
+                              <div className="w-12 h-12 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400">
+                                <ImageIcon className="w-5 h-5" />
+                              </div>
+                            )}
+                            <label className="text-[11px] font-semibold text-indigo-600 hover:underline cursor-pointer">
+                              Cambiar
+                              <input
+                                type="file"
+                                accept="image/*"
+                                onChange={(e) => handleSeleccionarFoto(e, true)}
+                                className="hidden"
+                              />
+                            </label>
+                          </div>
+                        ) : prod.foto_url ? (
+                          <button
+                            type="button"
+                            onClick={() => setFotoAmpliada(prod)}
+                            className="block group relative cursor-pointer"
+                            title="Ver foto en grande"
+                          >
+                            <img
+                              src={prod.foto_url}
+                              alt={prod.nombre}
+                              className="w-12 h-12 rounded-lg object-cover border border-slate-200 group-hover:opacity-85 transition"
+                            />
+                          </button>
+                        ) : (
+                          <div className="w-12 h-12 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-400">
+                            <ImageIcon className="w-5 h-5" />
+                          </div>
+                        )}
+                      </td>
+
+                      {/* Referencia, Nombre y Características */}
+                      <td className="px-4 py-3 max-w-md">
                         {enEdicion ? (
                           <div className="space-y-1.5">
+                            <input
+                              type="text"
+                              value={editando.referencia || ''}
+                              onChange={(e) =>
+                                setEditando({ ...editando, referencia: e.target.value })
+                              }
+                              className="px-2 py-1 border border-indigo-300 rounded w-full text-xs font-mono"
+                              placeholder="Referencia / Código"
+                            />
                             <input
                               type="text"
                               value={editando.nombre}
@@ -359,9 +550,16 @@ export default function Inventario({
                           </div>
                         ) : (
                           <div>
-                            <p className="font-semibold text-slate-800">{prod.nombre}</p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {prod.referencia && (
+                                <span className="font-mono text-[11px] font-semibold bg-slate-800 text-white px-1.5 py-0.5 rounded">
+                                  {prod.referencia}
+                                </span>
+                              )}
+                              <p className="font-semibold text-slate-800">{prod.nombre}</p>
+                            </div>
                             {prod.descripcion ? (
-                              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                              <p className="text-xs text-slate-500 mt-1 leading-relaxed">
                                 {prod.descripcion}
                               </p>
                             ) : (
@@ -373,42 +571,64 @@ export default function Inventario({
                         )}
                       </td>
 
-                      <td className="px-5 py-3 text-slate-500">
+                      {/* Marca y Categoría */}
+                      <td className="px-4 py-3">
                         {enEdicion ? (
-                          <input
-                            type="text"
-                            value={editando.categoria}
-                            onChange={(e) =>
-                              setEditando({ ...editando, categoria: e.target.value })
-                            }
-                            className="px-2 py-1 border border-indigo-300 rounded w-28 text-sm"
-                          />
+                          <div className="space-y-1.5">
+                            <input
+                              type="text"
+                              list="lista-marcas"
+                              value={editando.marca || ''}
+                              onChange={(e) => setEditando({ ...editando, marca: e.target.value })}
+                              className="px-2 py-1 border border-indigo-300 rounded w-28 text-xs"
+                              placeholder="Marca"
+                            />
+                            <input
+                              type="text"
+                              value={editando.categoria || ''}
+                              onChange={(e) =>
+                                setEditando({ ...editando, categoria: e.target.value })
+                              }
+                              className="px-2 py-1 border border-indigo-300 rounded w-28 text-xs"
+                              placeholder="Categoría"
+                            />
+                          </div>
                         ) : (
-                          <span className="inline-block bg-slate-100 text-slate-600 text-xs px-2 py-0.5 rounded-md">
-                            {prod.categoria || 'General'}
-                          </span>
+                          <div className="flex flex-col gap-1 items-start">
+                            {prod.marca && (
+                              <span className="inline-block bg-indigo-50 text-indigo-700 font-semibold text-xs px-2 py-0.5 rounded-md">
+                                {prod.marca}
+                              </span>
+                            )}
+                            <span className="inline-block bg-slate-100 text-slate-600 text-xs px-2 py-0.5 rounded-md">
+                              {prod.categoria || 'General'}
+                            </span>
+                          </div>
                         )}
                       </td>
 
-                      <td className="px-5 py-3 font-semibold text-slate-800 whitespace-nowrap">
+                      {/* Precio */}
+                      <td className="px-4 py-3 font-semibold text-slate-800 whitespace-nowrap">
                         {enEdicion ? (
                           <input
                             type="number"
                             step="0.01"
                             value={editando.precio}
                             onChange={(e) => setEditando({ ...editando, precio: e.target.value })}
-                            className="px-2 py-1 border border-indigo-300 rounded w-24 text-sm"
+                            className="px-2 py-1 border border-indigo-300 rounded w-20 text-sm"
                           />
                         ) : (
                           `$${Number(prod.precio).toFixed(2)}`
                         )}
                       </td>
 
-                      <td className="px-5 py-3 font-bold text-slate-900 whitespace-nowrap">
+                      {/* Stock */}
+                      <td className="px-4 py-3 font-bold text-slate-900 whitespace-nowrap">
                         {prod.stock} uds
                       </td>
 
-                      <td className="px-5 py-3 whitespace-nowrap">
+                      {/* Estado */}
+                      <td className="px-4 py-3 whitespace-nowrap">
                         {prod.stock === 0 ? (
                           <span className="px-2.5 py-1 text-xs font-semibold bg-red-100 text-red-700 rounded-full">
                             No disponible
@@ -424,19 +644,21 @@ export default function Inventario({
                         )}
                       </td>
 
+                      {/* Acciones Admin */}
                       {esAdmin && (
-                        <td className="px-5 py-3 text-right whitespace-nowrap">
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
                           {enEdicion ? (
                             <div className="inline-flex items-center gap-1.5">
                               <button
                                 onClick={handleGuardarEdicion}
+                                disabled={guardando}
                                 className="p-1.5 bg-emerald-100 text-emerald-700 rounded-lg hover:bg-emerald-200 cursor-pointer"
                                 title="Guardar cambios"
                               >
                                 <Check className="w-4 h-4" />
                               </button>
                               <button
-                                onClick={() => setEditando(null)}
+                                onClick={cancelarEdicion}
                                 className="p-1.5 bg-slate-100 text-slate-600 rounded-lg hover:bg-slate-200 cursor-pointer"
                                 title="Cancelar"
                               >
@@ -453,7 +675,7 @@ export default function Inventario({
                                 + Entrada
                               </button>
                               <button
-                                onClick={() => setEditando({ ...prod })}
+                                onClick={() => iniciarEdicion(prod)}
                                 className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
                                 title="Editar producto"
                               >
@@ -483,6 +705,7 @@ export default function Inventario({
         </div>
       </div>
 
+      {/* Historial de movimientos (SOLO ADMIN) */}
       {esAdmin && (
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200">
@@ -546,6 +769,44 @@ export default function Inventario({
                 )}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* Modal para ver foto ampliada */}
+      {fotoAmpliada && (
+        <div
+          onClick={() => setFotoAmpliada(null)}
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl"
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200">
+              <div>
+                <h4 className="font-bold text-slate-800 text-sm">{fotoAmpliada.nombre}</h4>
+                <p className="text-xs text-slate-500">
+                  {[fotoAmpliada.referencia, fotoAmpliada.marca].filter(Boolean).join(' · ')}
+                </p>
+              </div>
+              <button
+                onClick={() => setFotoAmpliada(null)}
+                className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <img
+              src={fotoAmpliada.foto_url}
+              alt={fotoAmpliada.nombre}
+              className="w-full max-h-[70vh] object-contain bg-slate-50"
+            />
+            {fotoAmpliada.descripcion && (
+              <div className="px-4 py-3 text-xs text-slate-600 border-t border-slate-200">
+                {fotoAmpliada.descripcion}
+              </div>
+            )}
           </div>
         </div>
       )}

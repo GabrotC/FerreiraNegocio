@@ -5,7 +5,7 @@ import {
   Package,
   Users,
   Store,
-  History,
+  BarChart3,
   LogOut,
   Wifi,
   AlertCircle,
@@ -14,6 +14,7 @@ import {
 import { supabase } from './lib/supabase';
 import Login from './components/Login';
 import Dashboard from './components/Dashboard';
+import ResumenVendedor from './components/ResumenVendedor';
 import PuntoVenta from './components/PuntoVenta';
 import Inventario from './components/Inventario';
 import Usuarios from './components/Usuarios';
@@ -75,9 +76,9 @@ export default function App() {
 
     setPerfil(data);
     setVista((actual) => {
-      if (!actual) return data.rol === 'admin' ? 'dashboard' : 'pos';
+      if (!actual) return data.rol === 'admin' ? 'dashboard' : 'mis-ventas';
       if (data.rol === 'admin') return actual === 'mis-ventas' ? 'dashboard' : actual;
-      return actual === 'dashboard' || actual === 'usuarios' ? 'pos' : actual;
+      return actual === 'dashboard' || actual === 'usuarios' ? 'mis-ventas' : actual;
     });
   }, [sesion]);
 
@@ -108,7 +109,7 @@ export default function App() {
           cantidad,
           precio_unitario,
           subtotal,
-          productos ( nombre )
+          productos ( nombre, referencia, marca )
         )
       `)
       .order('fecha', { ascending: false });
@@ -164,6 +165,23 @@ export default function App() {
     };
   }, [perfil, cargarDatos, cargarPerfil]);
 
+  const subirFotoProducto = async (archivo) => {
+    if (!archivo) return { ok: true, url: '' };
+    const ext = archivo.name.split('.').pop()?.toLowerCase() || 'jpg';
+    const nombreArchivo = `prod_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+
+    const { error } = await supabase.storage
+      .from('productos')
+      .upload(nombreArchivo, archivo, { cacheControl: '3600', upsert: false });
+
+    if (error) {
+      return { ok: false, error: `Error subiendo foto: ${error.message}` };
+    }
+
+    const { data } = supabase.storage.from('productos').getPublicUrl(nombreArchivo);
+    return { ok: true, url: data.publicUrl };
+  };
+
   const registrarVenta = async (carrito) => {
     const items = carrito.map((i) => ({
       producto_id: i.producto.id,
@@ -176,16 +194,38 @@ export default function App() {
   };
 
   const crearProducto = async ({
+    referencia,
     nombre,
+    marca,
     categoria,
     descripcion,
     precio,
     stockInicial,
     stock_minimo,
+    archivoFoto,
   }) => {
+    let fotoUrl = '';
+    if (archivoFoto) {
+      const subida = await subirFotoProducto(archivoFoto);
+      if (!subida.ok) return subida;
+      fotoUrl = subida.url;
+    }
+
     const { data, error } = await supabase
       .from('productos')
-      .insert([{ nombre, categoria, descripcion, precio, stock: 0, stock_minimo }])
+      .insert([
+        {
+          referencia,
+          nombre,
+          marca,
+          categoria,
+          descripcion,
+          foto_url: fotoUrl,
+          precio,
+          stock: 0,
+          stock_minimo,
+        },
+      ])
       .select()
       .single();
 
@@ -203,11 +243,19 @@ export default function App() {
     return { ok: true };
   };
 
-  const actualizarProducto = async (id, campos) => {
+  const actualizarProducto = async (id, campos, archivoFoto) => {
+    let fotoUrl = campos.foto_url || '';
+    if (archivoFoto) {
+      const subida = await subirFotoProducto(archivoFoto);
+      if (!subida.ok) return subida;
+      fotoUrl = subida.url;
+    }
+
     const { error } = await supabase
       .from('productos')
-      .update({ ...campos, updated_at: new Date().toISOString() })
+      .update({ ...campos, foto_url: fotoUrl, updated_at: new Date().toISOString() })
       .eq('id', id);
+
     if (error) return { ok: false, error: error.message };
     await cargarDatos();
     return { ok: true };
@@ -333,7 +381,7 @@ export default function App() {
         </div>
 
         <nav className="flex-1 p-3 space-y-1">
-          {esAdmin && (
+          {esAdmin ? (
             <button
               onClick={() => setVista('dashboard')}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition cursor-pointer ${
@@ -344,6 +392,18 @@ export default function App() {
             >
               <LayoutDashboard className="w-4 h-4" />
               Panel y Gráficas
+            </button>
+          ) : (
+            <button
+              onClick={() => setVista('mis-ventas')}
+              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition cursor-pointer ${
+                vista === 'mis-ventas'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              <BarChart3 className="w-4 h-4" />
+              Mi Resumen de Ventas
             </button>
           )}
 
@@ -371,7 +431,7 @@ export default function App() {
             {esAdmin ? 'Inventario y Entradas' : 'Consultar Inventario'}
           </button>
 
-          {esAdmin ? (
+          {esAdmin && (
             <button
               onClick={() => setVista('usuarios')}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition cursor-pointer ${
@@ -382,18 +442,6 @@ export default function App() {
             >
               <Users className="w-4 h-4" />
               Usuarios y Claves
-            </button>
-          ) : (
-            <button
-              onClick={() => setVista('mis-ventas')}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition cursor-pointer ${
-                vista === 'mis-ventas'
-                  ? 'bg-indigo-600 text-white'
-                  : 'text-slate-300 hover:bg-slate-800'
-              }`}
-            >
-              <History className="w-4 h-4" />
-              Mis Ventas
             </button>
           )}
         </nav>
@@ -412,6 +460,10 @@ export default function App() {
       <main className="flex-1 p-5 md:p-8 overflow-y-auto">
         {vista === 'dashboard' && esAdmin && (
           <Dashboard ventas={ventas} productos={productos} usuarios={usuarios} />
+        )}
+
+        {vista === 'mis-ventas' && !esAdmin && (
+          <ResumenVendedor ventas={ventas} perfil={perfil} />
         )}
 
         {vista === 'pos' && (
@@ -442,53 +494,6 @@ export default function App() {
             onCambiarClave={cambiarClaveUsuario}
             onToggleActivo={toggleUsuarioActivo}
           />
-        )}
-
-        {vista === 'mis-ventas' && (
-          <div className="space-y-4">
-            <h2 className="text-2xl font-bold text-slate-800">Mis Ventas Realizadas</h2>
-            <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
-              <table className="w-full text-left text-sm">
-                <thead className="bg-slate-50 text-slate-600 uppercase text-xs">
-                  <tr>
-                    <th className="px-5 py-3">Fecha</th>
-                    <th className="px-5 py-3">Productos</th>
-                    <th className="px-5 py-3 text-right">Total</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {ventas.length === 0 ? (
-                    <tr>
-                      <td colSpan="3" className="px-5 py-6 text-center text-slate-400">
-                        Aún no has registrado ventas.
-                      </td>
-                    </tr>
-                  ) : (
-                    ventas.map((v) => (
-                      <tr key={v.id}>
-                        <td className="px-5 py-3 text-slate-600 whitespace-nowrap">
-                          {new Date(v.fecha).toLocaleString('es-VE')}
-                        </td>
-                        <td className="px-5 py-3">
-                          {(v.detalle_ventas || []).map((i) => (
-                            <span
-                              key={i.id}
-                              className="inline-block mr-1.5 mb-1 bg-slate-100 px-2 py-0.5 rounded text-xs"
-                            >
-                              {i.productos?.nombre || 'Producto'} x{i.cantidad}
-                            </span>
-                          ))}
-                        </td>
-                        <td className="px-5 py-3 text-right font-bold text-emerald-700">
-                          ${Number(v.total).toFixed(2)}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
         )}
       </main>
     </div>

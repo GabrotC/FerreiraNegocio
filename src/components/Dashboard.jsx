@@ -137,9 +137,8 @@ export default function Dashboard({ ventas, productos, usuarios }) {
         </div>
       </div>
 
-      {/* Tarjetas de métricas */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs">
+        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
           <div className="flex items-center justify-between">
             <span className="text-sm font-medium text-slate-500">Total Facturado</span>
             <DollarSign className="w-5 h-5 text-emerald-600" />
@@ -147,7 +146,7 @@ export default function Dashboard({ ventas, productos, usuarios }) {
           <p className="text-2xl font-bold text-slate-800 mt-2">${totalFacturado.toFixed(2)}</p>
         </div>
 
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs">
+        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
           <div className="flex items-center justify-between">
             <span className="text-sm font-medium text-slate-500">Ventas Realizadas</span>
             <ShoppingBag className="w-5 h-5 text-indigo-600" />
@@ -155,7 +154,7 @@ export default function Dashboard({ ventas, productos, usuarios }) {
           <p className="text-2xl font-bold text-slate-800 mt-2">{ventasFiltradas.length}</p>
         </div>
 
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs">
+        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
           <div className="flex items-center justify-between">
             <span className="text-sm font-medium text-slate-500">Vendedores Registrados</span>
             <Users className="w-5 h-5 text-blue-600" />
@@ -163,7 +162,7 @@ export default function Dashboard({ ventas, productos, usuarios }) {
           <p className="text-2xl font-bold text-slate-800 mt-2">{vendedores.length}</p>
         </div>
 
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs">
+        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
           <div className="flex items-center justify-between">
             <span className="text-sm font-medium text-slate-500">Alertas de Almacén</span>
             <AlertTriangle className="w-5 h-5 text-amber-500" />
@@ -175,9 +174,8 @@ export default function Dashboard({ ventas, productos, usuarios }) {
         </div>
       </div>
 
-      {/* Gráficas */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs">
+        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
           <h3 className="text-base font-semibold text-slate-800 mb-4">Ventas por Vendedor ($)</h3>
           <div className="h-64 w-full">
             {datosPorVendedor.length === 0 ? (
@@ -196,7 +194,7 @@ export default function Dashboard({ ventas, productos, usuarios }) {
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs">
+        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
           <h3 className="text-base font-semibold text-slate-800 mb-4">Ventas por Fecha ($)</h3>
           <div className="h-64 w-full">
             {datosPorDia.length === 0 ? (
@@ -216,8 +214,7 @@ export default function Dashboard({ ventas, productos, usuarios }) {
         </div>
       </div>
 
-      {/* Tabla detallada */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-xs overflow-hidden">
+      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200">
           <h3 className="text-base font-semibold text-slate-800">Detalle de Ventas Registradas</h3>
         </div>

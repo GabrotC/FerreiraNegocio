@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { Store, Lock, Mail, AlertCircle, Eye, EyeOff } from 'lucide-react';
-import { supabase, errorConfiguracion } from '../lib/supabase';
+import { Store, Lock, User, AlertCircle, Eye, EyeOff } from 'lucide-react';
+import { supabase } from '../lib/supabase';
 
 export default function Login() {
-  const [email, setEmail] = useState('gabrotc@gmail.com');
+  const [usuario, setUsuario] = useState('');
   const [password, setPassword] = useState('');
   const [verClave, setVerClave] = useState(false);
   const [error, setError] = useState('');
@@ -11,34 +11,31 @@ export default function Login() {
 
   const traducirError = (msg) => {
     const m = (msg || '').toLowerCase();
-    if (m.includes('invalid api key')) {
-      return `Clave API inválida en src/lib/supabase.js (${msg}). Copia la Publishable key completa con el botón de copiar o prueba con la legacy anon key.`;
-    }
-    if (m.includes('email not confirmed')) {
-      return `Correo no confirmado (${msg}). Ejecuta el SQL del Paso 1 en Supabase.`;
+    if (m.includes('banned')) {
+      return 'Este usuario fue desactivado por el administrador.';
     }
     if (m.includes('invalid login credentials')) {
-      return `Credenciales inválidas (${msg}). Revisa el correo y usa la contraseña: Admin1234 (después de correr el SQL del Paso 1).`;
+      return 'Usuario o contraseña incorrectos.';
     }
     if (m.includes('failed to fetch')) {
-      return `No se pudo conectar con Supabase (${msg}). Revisa tu internet, VPN o la URL en src/lib/supabase.js.`;
+      return 'Sin conexión con el servidor. Revisa tu internet e intenta de nuevo.';
     }
-    return `Error de Supabase: ${msg}`;
+    return `Error al entrar: ${msg}`;
   };
 
   const handleLogin = async (e) => {
     e.preventDefault();
-    if (errorConfiguracion) {
-      setError(errorConfiguracion);
-      return;
-    }
+    const limpio = usuario.trim().toLowerCase();
+    if (!limpio) return;
+
+    const identificador = limpio.includes('@') ? limpio : `${limpio}@ferreira.local`;
 
     setError('');
     setCargando(true);
 
     try {
       const { error: authError } = await supabase.auth.signInWithPassword({
-        email: email.trim(),
+        email: identificador,
         password,
       });
 
@@ -60,29 +57,32 @@ export default function Login() {
             <Store className="w-6 h-6 text-white" />
           </div>
           <h1 className="text-2xl font-bold text-slate-800">Ferreira Negocio</h1>
-          <p className="text-sm text-slate-500">Inicia sesión para acceder al sistema</p>
+          <p className="text-sm text-slate-500">Ingresa con tu usuario y contraseña</p>
         </div>
 
-        {(errorConfiguracion || error) && (
+        {error && (
           <div className="flex items-start gap-2 bg-red-50 border border-red-200 text-red-700 px-3.5 py-3 rounded-xl text-xs leading-relaxed">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{errorConfiguracion || error}</span>
+            <span>{error}</span>
           </div>
         )}
 
         <form onSubmit={handleLogin} className="space-y-4">
           <div>
             <label className="block text-xs font-semibold text-slate-600 mb-1">
-              Correo electrónico
+              Usuario
             </label>
             <div className="relative">
-              <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+              <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
               <input
-                type="email"
+                type="text"
                 required
-                placeholder="usuario@ferreira.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                autoCapitalize="none"
+                autoCorrect="off"
+                autoComplete="username"
+                placeholder="Ej: administrador"
+                value={usuario}
+                onChange={(e) => setUsuario(e.target.value)}
                 className="w-full pl-10 pr-4 py-2.5 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
             </div>
@@ -97,6 +97,7 @@ export default function Login() {
               <input
                 type={verClave ? 'text' : 'password'}
                 required
+                autoComplete="current-password"
                 placeholder="••••••••"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}

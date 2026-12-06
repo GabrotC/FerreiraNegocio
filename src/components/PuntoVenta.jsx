@@ -7,10 +7,13 @@ export default function PuntoVenta({ productos, usuarioActual, onRegistrarVenta 
   const [procesando, setProcesando] = useState(false);
   const [mensaje, setMensaje] = useState({ tipo: '', texto: '' });
 
+  const q = busqueda.trim().toLowerCase();
   const productosFiltrados = productos.filter(
     (p) =>
-      p.nombre.toLowerCase().includes(busqueda.toLowerCase()) ||
-      (p.categoria || '').toLowerCase().includes(busqueda.toLowerCase())
+      !q ||
+      p.nombre.toLowerCase().includes(q) ||
+      (p.categoria || '').toLowerCase().includes(q) ||
+      (p.descripcion || '').toLowerCase().includes(q)
   );
 
   const agregarAlCarrito = (producto) => {
@@ -96,7 +99,7 @@ export default function PuntoVenta({ productos, usuarioActual, onRegistrarVenta 
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
             <input
               type="text"
-              placeholder="Buscar producto o categoría..."
+              placeholder="Buscar producto por nombre, categoría o característica..."
               value={busqueda}
               onChange={(e) => setBusqueda(e.target.value)}
               className="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -105,7 +108,7 @@ export default function PuntoVenta({ productos, usuarioActual, onRegistrarVenta 
 
           {productosFiltrados.length === 0 ? (
             <div className="bg-white p-8 rounded-xl border border-slate-200 text-center text-sm text-slate-400">
-              No hay productos disponibles en el inventario.
+              No se encontraron productos disponibles.
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -117,20 +120,28 @@ export default function PuntoVenta({ productos, usuarioActual, onRegistrarVenta 
                 return (
                   <div
                     key={prod.id}
-                    className={`bg-white p-4 rounded-xl border transition ${
+                    className={`bg-white p-4 rounded-xl border transition flex flex-col justify-between ${
                       agotado ? 'border-red-200 opacity-70' : 'border-slate-200 hover:border-indigo-300'
                     }`}
                   >
-                    <div className="flex justify-between items-start gap-2">
-                      <div>
-                        <span className="text-xs font-medium text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-full">
-                          {prod.categoria || 'General'}
+                    <div>
+                      <div className="flex justify-between items-start gap-2">
+                        <div>
+                          <span className="text-xs font-medium text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-full">
+                            {prod.categoria || 'General'}
+                          </span>
+                          <h3 className="font-semibold text-slate-800 mt-1.5">{prod.nombre}</h3>
+                        </div>
+                        <span className="text-lg font-bold text-slate-900 shrink-0">
+                          ${Number(prod.precio).toFixed(2)}
                         </span>
-                        <h3 className="font-semibold text-slate-800 mt-1.5">{prod.nombre}</h3>
                       </div>
-                      <span className="text-lg font-bold text-slate-900">
-                        ${Number(prod.precio).toFixed(2)}
-                      </span>
+
+                      {prod.descripcion && (
+                        <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
+                          {prod.descripcion}
+                        </p>
+                      )}
                     </div>
 
                     <div className="flex items-center justify-between mt-4 pt-3 border-t border-slate-100">
@@ -166,8 +177,7 @@ export default function PuntoVenta({ productos, usuarioActual, onRegistrarVenta 
           )}
         </div>
 
-        {/* Carrito */}
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-xs h-fit sticky top-6">
+        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm h-fit sticky top-6">
           <div className="flex items-center gap-2 pb-3 border-b border-slate-200">
             <ShoppingCart className="w-5 h-5 text-indigo-600" />
             <h3 className="font-semibold text-slate-800">Ticket de Venta</h3>

@@ -3,6 +3,7 @@ import {
   LayoutDashboard,
   ShoppingCart,
   Package,
+  Users,
   Store,
   History,
   LogOut,
@@ -15,13 +16,14 @@ import Login from './components/Login';
 import Dashboard from './components/Dashboard';
 import PuntoVenta from './components/PuntoVenta';
 import Inventario from './components/Inventario';
+import Usuarios from './components/Usuarios';
 
 export default function App() {
   const [sesion, setSesion] = useState(null);
   const [perfil, setPerfil] = useState(null);
   const [errorPerfil, setErrorPerfil] = useState('');
   const [cargandoAuth, setCargandoAuth] = useState(true);
-  const [vista, setVista] = useState('pos');
+  const [vista, setVista] = useState('');
 
   const [productos, setProductos] = useState([]);
   const [ventas, setVentas] = useState([]);
@@ -39,6 +41,7 @@ export default function App() {
       if (!session) {
         setPerfil(null);
         setErrorPerfil('');
+        setVista('');
       }
     });
 
@@ -56,19 +59,26 @@ export default function App() {
       .maybeSingle();
 
     if (error) {
-      setErrorPerfil(`Error leyendo la tabla perfiles: ${error.message}`);
+      setErrorPerfil(`Error leyendo el perfil: ${error.message}`);
       return;
     }
 
     if (!data) {
-      setErrorPerfil(
-        'Tu cuenta inició sesión, pero no existe en la tabla public.perfiles. Ejecuta el SQL del Paso 1 en Supabase y pulsa Reintentar.'
-      );
+      setErrorPerfil('Tu cuenta no tiene perfil registrado en la base de datos.');
+      return;
+    }
+
+    if (data.activo === false) {
+      await supabase.auth.signOut();
       return;
     }
 
     setPerfil(data);
-    setVista(data.rol === 'admin' ? 'dashboard' : 'pos');
+    setVista((actual) => {
+      if (!actual) return data.rol === 'admin' ? 'dashboard' : 'pos';
+      if (data.rol === 'admin') return actual === 'mis-ventas' ? 'dashboard' : actual;
+      return actual === 'dashboard' || actual === 'usuarios' ? 'pos' : actual;
+    });
   }, [sesion]);
 
   useEffect(() => {
@@ -92,7 +102,7 @@ export default function App() {
         vendedor_id,
         total,
         fecha,
-        perfiles ( nombre, email ),
+        perfiles ( nombre, usuario, email ),
         detalle_ventas (
           id,
           cantidad,
@@ -117,12 +127,13 @@ export default function App() {
           perfiles ( nombre )
         `)
         .order('fecha', { ascending: false })
-        .limit(30);
+        .limit(40);
       if (movs) setMovimientos(movs);
 
       const { data: users } = await supabase
         .from('perfiles')
         .select('*')
+        .order('rol', { ascending: true })
         .order('nombre', { ascending: true });
       if (users) setUsuarios(users);
     }
@@ -133,20 +144,25 @@ export default function App() {
     cargarDatos();
 
     const canal = supabase
-      .channel('ferreira-realtime')
+      .channel('ferreira-realtime-total')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'productos' }, cargarDatos)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'ventas' }, cargarDatos)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'detalle_ventas' }, cargarDatos)
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'movimientos_inventario' },
         cargarDatos
       )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'perfiles' }, () => {
+        cargarPerfil();
+        cargarDatos();
+      })
       .subscribe();
 
     return () => {
       supabase.removeChannel(canal);
     };
-  }, [perfil, cargarDatos]);
+  }, [perfil, cargarDatos, cargarPerfil]);
 
   const registrarVenta = async (carrito) => {
     const items = carrito.map((i) => ({
@@ -159,29 +175,42 @@ export default function App() {
     return { ok: true, ventaId: data };
   };
 
-  const crearProducto = async ({ nombre, categoria, precio, stockInicial, stock_minimo }) => {
+  const crearProducto = async ({
+    nombre,
+    categoria,
+    descripcion,
+    precio,
+    stockInicial,
+    stock_minimo,
+  }) => {
     const { data, error } = await supabase
       .from('productos')
-      .insert([{ nombre, categoria, precio, stock: 0, stock_minimo }])
+      .insert([{ nombre, categoria, descripcion, precio, stock: 0, stock_minimo }])
       .select()
       .single();
 
-    if (!error && data && stockInicial > 0) {
-      await supabase.rpc('registrar_entrada_stock', {
+    if (error) return { ok: false, error: error.message };
+
+    if (data && stockInicial > 0) {
+      const { error: errStock } = await supabase.rpc('registrar_entrada_stock', {
         p_producto_id: data.id,
         p_cantidad: stockInicial,
         p_motivo: 'Stock inicial de producto nuevo',
       });
+      if (errStock) return { ok: false, error: errStock.message };
     }
     await cargarDatos();
+    return { ok: true };
   };
 
   const actualizarProducto = async (id, campos) => {
-    await supabase
+    const { error } = await supabase
       .from('productos')
       .update({ ...campos, updated_at: new Date().toISOString() })
       .eq('id', id);
+    if (error) return { ok: false, error: error.message };
     await cargarDatos();
+    return { ok: true };
   };
 
   const desactivarProducto = async (id) => {
@@ -190,16 +219,50 @@ export default function App() {
   };
 
   const registrarEntrada = async (productoId, cantidad, motivo) => {
-    await supabase.rpc('registrar_entrada_stock', {
+    const { error } = await supabase.rpc('registrar_entrada_stock', {
       p_producto_id: productoId,
       p_cantidad: cantidad,
       p_motivo: motivo,
     });
+    if (error) return { ok: false, error: error.message };
     await cargarDatos();
+    return { ok: true };
+  };
+
+  const crearUsuario = async ({ usuario, nombre, password, rol }) => {
+    const { error } = await supabase.rpc('crear_usuario_sistema', {
+      p_usuario: usuario,
+      p_nombre: nombre,
+      p_password: password,
+      p_rol: rol,
+    });
+    if (error) return { ok: false, error: error.message };
+    await cargarDatos();
+    return { ok: true };
+  };
+
+  const cambiarClaveUsuario = async (userId, nuevaClave) => {
+    const { error } = await supabase.rpc('cambiar_clave_usuario', {
+      p_user_id: userId,
+      p_nueva_clave: nuevaClave,
+    });
+    if (error) return { ok: false, error: error.message };
+    return { ok: true };
+  };
+
+  const toggleUsuarioActivo = async (userId, activo) => {
+    const { error } = await supabase.rpc('toggle_usuario_activo', {
+      p_user_id: userId,
+      p_activo: activo,
+    });
+    if (error) return { ok: false, error: error.message };
+    await cargarDatos();
+    return { ok: true };
   };
 
   const cerrarSesion = async () => {
     await supabase.auth.signOut();
+    setVista('');
   };
 
   if (cargandoAuth) {
@@ -244,6 +307,8 @@ export default function App() {
     );
   }
 
+  const esAdmin = perfil.rol === 'admin';
+
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col md:flex-row">
       <aside className="w-full md:w-64 bg-slate-900 text-slate-100 flex flex-col shrink-0">
@@ -261,13 +326,14 @@ export default function App() {
 
         <div className="p-4 border-b border-slate-800 bg-slate-950/40">
           <p className="text-sm font-semibold text-white truncate">{perfil.nombre}</p>
-          <span className="inline-block mt-1 text-xs px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 uppercase font-semibold">
+          <p className="text-xs text-slate-400 font-mono truncate">@{perfil.usuario}</p>
+          <span className="inline-block mt-1.5 text-xs px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 uppercase font-semibold">
             {perfil.rol}
           </span>
         </div>
 
         <nav className="flex-1 p-3 space-y-1">
-          {perfil.rol === 'admin' && (
+          {esAdmin && (
             <button
               onClick={() => setVista('dashboard')}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition cursor-pointer ${
@@ -293,17 +359,29 @@ export default function App() {
             Punto de Venta
           </button>
 
-          {perfil.rol === 'admin' ? (
+          <button
+            onClick={() => setVista('inventario')}
+            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition cursor-pointer ${
+              vista === 'inventario'
+                ? 'bg-indigo-600 text-white'
+                : 'text-slate-300 hover:bg-slate-800'
+            }`}
+          >
+            <Package className="w-4 h-4" />
+            {esAdmin ? 'Inventario y Entradas' : 'Consultar Inventario'}
+          </button>
+
+          {esAdmin ? (
             <button
-              onClick={() => setVista('inventario')}
+              onClick={() => setVista('usuarios')}
               className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition cursor-pointer ${
-                vista === 'inventario'
+                vista === 'usuarios'
                   ? 'bg-indigo-600 text-white'
                   : 'text-slate-300 hover:bg-slate-800'
               }`}
             >
-              <Package className="w-4 h-4" />
-              Inventario y Entradas
+              <Users className="w-4 h-4" />
+              Usuarios y Claves
             </button>
           ) : (
             <button
@@ -332,7 +410,7 @@ export default function App() {
       </aside>
 
       <main className="flex-1 p-5 md:p-8 overflow-y-auto">
-        {vista === 'dashboard' && perfil.rol === 'admin' && (
+        {vista === 'dashboard' && esAdmin && (
           <Dashboard ventas={ventas} productos={productos} usuarios={usuarios} />
         )}
 
@@ -344,14 +422,25 @@ export default function App() {
           />
         )}
 
-        {vista === 'inventario' && perfil.rol === 'admin' && (
+        {vista === 'inventario' && (
           <Inventario
+            esAdmin={esAdmin}
             productos={productos}
             movimientos={movimientos}
             onCrearProducto={crearProducto}
             onActualizarProducto={actualizarProducto}
             onDesactivarProducto={desactivarProducto}
             onRegistrarEntrada={registrarEntrada}
+          />
+        )}
+
+        {vista === 'usuarios' && esAdmin && (
+          <Usuarios
+            usuarios={usuarios}
+            perfilActual={perfil}
+            onCrearUsuario={crearUsuario}
+            onCambiarClave={cambiarClaveUsuario}
+            onToggleActivo={toggleUsuarioActivo}
           />
         )}
 

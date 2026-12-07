@@ -10,6 +10,8 @@ import {
   Wifi,
   AlertCircle,
   RefreshCw,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { supabase } from './lib/supabase';
 import Login from './components/Login';
@@ -20,6 +22,7 @@ import Inventario from './components/Inventario';
 import Usuarios from './components/Usuarios';
 
 export default function App() {
+  const [tema, setTema] = useState(() => localStorage.getItem('fn_tema') || 'light');
   const [sesion, setSesion] = useState(null);
   const [perfil, setPerfil] = useState(null);
   const [errorPerfil, setErrorPerfil] = useState('');
@@ -30,6 +33,18 @@ export default function App() {
   const [ventas, setVentas] = useState([]);
   const [movimientos, setMovimientos] = useState([]);
   const [usuarios, setUsuarios] = useState([]);
+
+  useEffect(() => {
+    const html = document.documentElement;
+    if (tema === 'dark') {
+      html.classList.add('dark');
+    } else {
+      html.classList.remove('dark');
+    }
+    localStorage.setItem('fn_tema', tema);
+  }, [tema]);
+
+  const toggleTema = () => setTema((actual) => (actual === 'dark' ? 'light' : 'dark'));
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -193,6 +208,25 @@ export default function App() {
     return { ok: true, ventaId: data };
   };
 
+  const eliminarVenta = async (ventaId, devolverStock = true) => {
+    const { error } = await supabase.rpc('eliminar_venta', {
+      p_venta_id: ventaId,
+      p_devolver_stock: devolverStock,
+    });
+    if (error) return { ok: false, error: error.message };
+    await cargarDatos();
+    return { ok: true };
+  };
+
+  const eliminarMovimiento = async (movimientoId) => {
+    const { error } = await supabase.rpc('eliminar_movimiento', {
+      p_movimiento_id: movimientoId,
+    });
+    if (error) return { ok: false, error: error.message };
+    await cargarDatos();
+    return { ok: true };
+  };
+
   const crearProducto = async ({
     referencia,
     nombre,
@@ -315,25 +349,27 @@ export default function App() {
 
   if (cargandoAuth) {
     return (
-      <div className="min-h-screen bg-slate-900 flex items-center justify-center text-white text-sm">
+      <div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex items-center justify-center text-slate-700 dark:text-slate-200 text-sm">
         Cargando sistema...
       </div>
     );
   }
 
-  if (!sesion) return <Login />;
+  if (!sesion) return <Login tema={tema} onToggleTema={toggleTema} />;
 
   if (!perfil) {
     return (
-      <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
-        <div className="max-w-md w-full bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4 text-center">
+      <div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4 text-center">
           {errorPerfil ? (
             <>
               <AlertCircle className="w-10 h-10 text-red-500 mx-auto" />
-              <p className="text-sm text-red-700">{errorPerfil}</p>
+              <p className="text-sm text-red-700 dark:text-red-400">{errorPerfil}</p>
             </>
           ) : (
-            <p className="text-sm text-slate-600">Cargando perfil de usuario...</p>
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              Cargando perfil de usuario...
+            </p>
           )}
           <div className="flex justify-center gap-2">
             <button
@@ -358,8 +394,8 @@ export default function App() {
   const esAdmin = perfil.rol === 'admin';
 
   return (
-    <div className="min-h-screen bg-slate-100 flex flex-col md:flex-row">
-      <aside className="w-full md:w-64 bg-slate-900 text-slate-100 flex flex-col shrink-0">
+    <div className="min-h-screen bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col md:flex-row transition-colors">
+      <aside className="w-full md:w-64 bg-slate-900 dark:bg-slate-900/95 border-r border-slate-800 text-slate-100 flex flex-col shrink-0">
         <div className="p-5 flex items-center gap-3 border-b border-slate-800">
           <div className="p-2 bg-indigo-600 rounded-lg">
             <Store className="w-5 h-5 text-white" />
@@ -446,7 +482,24 @@ export default function App() {
           )}
         </nav>
 
-        <div className="p-4 border-t border-slate-800">
+        <div className="p-4 border-t border-slate-800 space-y-2">
+          <button
+            onClick={toggleTema}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 rounded-lg transition cursor-pointer"
+          >
+            {tema === 'dark' ? (
+              <>
+                <Sun className="w-4 h-4 text-amber-400" />
+                Cambiar a Modo Claro
+              </>
+            ) : (
+              <>
+                <Moon className="w-4 h-4 text-indigo-400" />
+                Cambiar a Modo Oscuro
+              </>
+            )}
+          </button>
+
           <button
             onClick={cerrarSesion}
             className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-rose-300 hover:text-white hover:bg-rose-600/20 rounded-lg transition cursor-pointer"
@@ -459,11 +512,17 @@ export default function App() {
 
       <main className="flex-1 p-5 md:p-8 overflow-y-auto">
         {vista === 'dashboard' && esAdmin && (
-          <Dashboard ventas={ventas} productos={productos} usuarios={usuarios} />
+          <Dashboard
+            ventas={ventas}
+            productos={productos}
+            usuarios={usuarios}
+            onEliminarVenta={eliminarVenta}
+            tema={tema}
+          />
         )}
 
         {vista === 'mis-ventas' && !esAdmin && (
-          <ResumenVendedor ventas={ventas} perfil={perfil} />
+          <ResumenVendedor ventas={ventas} perfil={perfil} tema={tema} />
         )}
 
         {vista === 'pos' && (
@@ -483,6 +542,7 @@ export default function App() {
             onActualizarProducto={actualizarProducto}
             onDesactivarProducto={desactivarProducto}
             onRegistrarEntrada={registrarEntrada}
+            onEliminarMovimiento={eliminarMovimiento}
           />
         )}
 

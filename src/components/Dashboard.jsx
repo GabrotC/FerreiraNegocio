@@ -2,11 +2,29 @@ import { useState, useMemo } from 'react';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
 } from 'recharts';
-import { DollarSign, ShoppingBag, AlertTriangle, Users, Download } from 'lucide-react';
+import {
+  DollarSign, ShoppingBag, AlertTriangle, Users, Download, Trash2, CheckCircle2, AlertCircle, X,
+} from 'lucide-react';
 
-export default function Dashboard({ ventas, productos, usuarios }) {
+export default function Dashboard({ ventas, productos, usuarios, onEliminarVenta, tema }) {
   const [vendedorFiltro, setVendedorFiltro] = useState('todos');
   const [rangoFecha, setRangoFecha] = useState('todos');
+  const [ventaAEliminar, setVentaAEliminar] = useState(null);
+  const [devolverStock, setDevolverStock] = useState(true);
+  const [eliminando, setEliminando] = useState(false);
+  const [aviso, setAviso] = useState({ tipo: '', texto: '' });
+
+  const esOscuro = tema === 'dark';
+  const gridColor = esOscuro ? '#1e293b' : '#e2e8f0';
+  const axisColor = esOscuro ? '#94a3b8' : '#64748b';
+  const tooltipStyle = esOscuro
+    ? { backgroundColor: '#0f172a', borderColor: '#334155', color: '#f8fafc', borderRadius: '0.75rem' }
+    : { backgroundColor: '#ffffff', borderColor: '#e2e8f0', color: '#0f172a', borderRadius: '0.75rem' };
+
+  const mostrarAviso = (tipo, texto) => {
+    setAviso({ tipo, texto });
+    setTimeout(() => setAviso({ tipo: '', texto: '' }), 4500);
+  };
 
   const vendedores = usuarios.filter((u) => u.rol === 'vendedor');
 
@@ -91,12 +109,29 @@ export default function Dashboard({ ventas, productos, usuarios }) {
     URL.revokeObjectURL(url);
   };
 
+  const confirmarEliminacion = async () => {
+    if (!ventaAEliminar || eliminando) return;
+    setEliminando(true);
+    const res = await onEliminarVenta(ventaAEliminar.id, devolverStock);
+    if (res?.ok) {
+      mostrarAviso(
+        'ok',
+        `Venta #${ventaAEliminar.id} eliminada${devolverStock ? ' y stock restaurado en almacén' : ''}.`
+      );
+      setVentaAEliminar(null);
+      setDevolverStock(true);
+    } else {
+      mostrarAviso('error', res?.error || 'No se pudo eliminar la venta');
+    }
+    setEliminando(false);
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold text-slate-800">Panel de Control</h2>
-          <p className="text-sm text-slate-500">
+          <h2 className="text-2xl font-bold text-slate-800 dark:text-slate-100">Panel de Control</h2>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
             Ventas sincronizadas en tiempo real y estado del almacén
           </p>
         </div>
@@ -105,7 +140,7 @@ export default function Dashboard({ ventas, productos, usuarios }) {
           <select
             value={rangoFecha}
             onChange={(e) => setRangoFecha(e.target.value)}
-            className="px-3.5 py-2 bg-white border border-slate-300 rounded-lg text-sm font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
           >
             <option value="todos">Todo el historial</option>
             <option value="hoy">Hoy</option>
@@ -116,7 +151,7 @@ export default function Dashboard({ ventas, productos, usuarios }) {
           <select
             value={vendedorFiltro}
             onChange={(e) => setVendedorFiltro(e.target.value)}
-            className="px-3.5 py-2 bg-white border border-slate-300 rounded-lg text-sm font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            className="px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
           >
             <option value="todos">Todos los vendedores</option>
             {usuarios.map((u) => (
@@ -129,7 +164,7 @@ export default function Dashboard({ ventas, productos, usuarios }) {
           <button
             onClick={exportarCSV}
             disabled={ventasFiltradas.length === 0}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 text-white text-sm font-semibold rounded-lg hover:bg-emerald-700 disabled:bg-slate-300 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 text-white text-sm font-semibold rounded-lg hover:bg-emerald-700 disabled:bg-slate-300 dark:disabled:bg-slate-700 cursor-pointer"
           >
             <Download className="w-4 h-4" />
             Exportar Excel
@@ -137,75 +172,120 @@ export default function Dashboard({ ventas, productos, usuarios }) {
         </div>
       </div>
 
+      {aviso.texto && (
+        <div
+          className={`flex items-center gap-2 px-4 py-3 rounded-xl text-sm font-medium border ${
+            aviso.tipo === 'ok'
+              ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300'
+              : 'bg-red-50 dark:bg-red-950/50 border-red-200 dark:border-red-900 text-red-800 dark:text-red-300'
+          }`}
+        >
+          {aviso.tipo === 'ok' ? (
+            <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          ) : (
+            <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0" />
+          )}
+          {aviso.texto}
+        </div>
+      )}
+
+      {/* Tarjetas de métricas */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-slate-500">Total Facturado</span>
-            <DollarSign className="w-5 h-5 text-emerald-600" />
+            <span className="text-sm font-medium text-slate-500 dark:text-slate-400">
+              Total Facturado
+            </span>
+            <DollarSign className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <p className="text-2xl font-bold text-slate-800 mt-2">${totalFacturado.toFixed(2)}</p>
+          <p className="text-2xl font-bold text-slate-800 dark:text-white mt-2">
+            ${totalFacturado.toFixed(2)}
+          </p>
         </div>
 
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-slate-500">Ventas Realizadas</span>
-            <ShoppingBag className="w-5 h-5 text-indigo-600" />
+            <span className="text-sm font-medium text-slate-500 dark:text-slate-400">
+              Ventas Realizadas
+            </span>
+            <ShoppingBag className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
           </div>
-          <p className="text-2xl font-bold text-slate-800 mt-2">{ventasFiltradas.length}</p>
+          <p className="text-2xl font-bold text-slate-800 dark:text-white mt-2">
+            {ventasFiltradas.length}
+          </p>
         </div>
 
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-slate-500">Vendedores Registrados</span>
-            <Users className="w-5 h-5 text-blue-600" />
+            <span className="text-sm font-medium text-slate-500 dark:text-slate-400">
+              Vendedores Registrados
+            </span>
+            <Users className="w-5 h-5 text-blue-600 dark:text-blue-400" />
           </div>
-          <p className="text-2xl font-bold text-slate-800 mt-2">{vendedores.length}</p>
+          <p className="text-2xl font-bold text-slate-800 dark:text-white mt-2">
+            {vendedores.length}
+          </p>
         </div>
 
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
+        <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-slate-500">Alertas de Almacén</span>
+            <span className="text-sm font-medium text-slate-500 dark:text-slate-400">
+              Alertas de Almacén
+            </span>
             <AlertTriangle className="w-5 h-5 text-amber-500" />
           </div>
-          <p className="text-2xl font-bold text-slate-800 mt-2">
-            {agotados} <span className="text-xs font-normal text-red-600">agotados</span> · {stockBajo}{' '}
-            <span className="text-xs font-normal text-amber-600">bajos</span>
+          <p className="text-2xl font-bold text-slate-800 dark:text-white mt-2">
+            {agotados}{' '}
+            <span className="text-xs font-normal text-red-600 dark:text-red-400">agotados</span> ·{' '}
+            {stockBajo}{' '}
+            <span className="text-xs font-normal text-amber-600 dark:text-amber-400">bajos</span>
           </p>
         </div>
       </div>
 
+      {/* Gráficas */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
-          <h3 className="text-base font-semibold text-slate-800 mb-4">Ventas por Vendedor ($)</h3>
+        <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm">
+          <h3 className="text-base font-semibold text-slate-800 dark:text-slate-100 mb-4">
+            Ventas por Vendedor ($)
+          </h3>
           <div className="h-64 w-full">
             {datosPorVendedor.length === 0 ? (
               <p className="text-sm text-slate-400 text-center pt-24">Sin datos en este rango</p>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={datosPorVendedor}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="nombre" stroke="#64748b" fontSize={12} />
-                  <YAxis stroke="#64748b" fontSize={12} />
-                  <Tooltip formatter={(val) => [`$${Number(val).toFixed(2)}`, 'Total Vendido']} />
-                  <Bar dataKey="total" fill="#4f46e5" radius={[6, 6, 0, 0]} />
+                  <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+                  <XAxis dataKey="nombre" stroke={axisColor} fontSize={12} />
+                  <YAxis stroke={axisColor} fontSize={12} />
+                  <Tooltip
+                    contentStyle={tooltipStyle}
+                    formatter={(val) => [`$${Number(val).toFixed(2)}`, 'Total Vendido']}
+                  />
+                  <Bar dataKey="total" fill="#6366f1" radius={[6, 6, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             )}
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
-          <h3 className="text-base font-semibold text-slate-800 mb-4">Ventas por Fecha ($)</h3>
+        <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm">
+          <h3 className="text-base font-semibold text-slate-800 dark:text-slate-100 mb-4">
+            Ventas por Fecha ($)
+          </h3>
           <div className="h-64 w-full">
             {datosPorDia.length === 0 ? (
               <p className="text-sm text-slate-400 text-center pt-24">Sin datos en este rango</p>
             ) : (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={datosPorDia}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                  <XAxis dataKey="fecha" stroke="#64748b" fontSize={12} />
-                  <YAxis stroke="#64748b" fontSize={12} />
-                  <Tooltip formatter={(val) => [`$${Number(val).toFixed(2)}`, 'Facturado']} />
+                  <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+                  <XAxis dataKey="fecha" stroke={axisColor} fontSize={12} />
+                  <YAxis stroke={axisColor} fontSize={12} />
+                  <Tooltip
+                    contentStyle={tooltipStyle}
+                    formatter={(val) => [`$${Number(val).toFixed(2)}`, 'Facturado']}
+                  />
                   <Bar dataKey="total" fill="#10b981" radius={[6, 6, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
@@ -214,31 +294,41 @@ export default function Dashboard({ ventas, productos, usuarios }) {
         </div>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200">
-          <h3 className="text-base font-semibold text-slate-800">Detalle de Ventas Registradas</h3>
+      {/* Tabla de ventas con botón de eliminar (SOLO ADMIN) */}
+      <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+          <h3 className="text-base font-semibold text-slate-800 dark:text-slate-100">
+            Detalle de Ventas Registradas
+          </h3>
+          <span className="text-xs text-slate-500 dark:text-slate-400">
+            Solo el administrador puede eliminar registros
+          </span>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
-            <thead className="bg-slate-50 text-slate-600 uppercase text-xs">
+            <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 uppercase text-xs">
               <tr>
-                <th className="px-5 py-3">Fecha y Hora</th>
+                <th className="px-5 py-3">ID / Fecha</th>
                 <th className="px-5 py-3">Vendedor</th>
                 <th className="px-5 py-3">Productos Vendidos</th>
                 <th className="px-5 py-3 text-right">Total</th>
+                <th className="px-5 py-3 text-right">Eliminar</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200">
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {ventasFiltradas.length === 0 ? (
                 <tr>
-                  <td colSpan="4" className="px-5 py-6 text-center text-slate-400">
+                  <td colSpan="5" className="px-5 py-6 text-center text-slate-400">
                     No hay ventas registradas para este filtro.
                   </td>
                 </tr>
               ) : (
                 ventasFiltradas.map((venta) => (
-                  <tr key={venta.id} className="hover:bg-slate-50">
-                    <td className="px-5 py-3 text-slate-600 whitespace-nowrap">
+                  <tr key={venta.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                    <td className="px-5 py-3 text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                      <span className="font-mono text-xs text-indigo-600 dark:text-indigo-400 font-semibold mr-2">
+                        #{venta.id}
+                      </span>
                       {new Date(venta.fecha).toLocaleString('es-VE', {
                         day: '2-digit',
                         month: '2-digit',
@@ -247,21 +337,34 @@ export default function Dashboard({ ventas, productos, usuarios }) {
                         minute: '2-digit',
                       })}
                     </td>
-                    <td className="px-5 py-3 font-medium text-slate-800">
+                    <td className="px-5 py-3 font-medium text-slate-800 dark:text-slate-100">
                       {venta.perfiles?.nombre || 'Usuario'}
                     </td>
-                    <td className="px-5 py-3 text-slate-600">
+                    <td className="px-5 py-3 text-slate-600 dark:text-slate-300">
                       {(venta.detalle_ventas || []).map((item) => (
                         <span
                           key={item.id}
-                          className="inline-block bg-slate-100 text-slate-700 text-xs px-2 py-1 rounded-md mr-1.5 mb-1"
+                          className="inline-block bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs px-2 py-1 rounded-md mr-1.5 mb-1"
                         >
                           {item.productos?.nombre || 'Producto'} <strong>x{item.cantidad}</strong>
                         </span>
                       ))}
                     </td>
-                    <td className="px-5 py-3 text-right font-bold text-emerald-700">
+                    <td className="px-5 py-3 text-right font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
                       ${Number(venta.total).toFixed(2)}
+                    </td>
+                    <td className="px-5 py-3 text-right whitespace-nowrap">
+                      <button
+                        onClick={() => {
+                          setVentaAEliminar(venta);
+                          setDevolverStock(true);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/60 text-xs font-semibold rounded-lg transition cursor-pointer"
+                        title="Eliminar esta venta del registro"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Eliminar
+                      </button>
                     </td>
                   </tr>
                 ))
@@ -270,6 +373,72 @@ export default function Dashboard({ ventas, productos, usuarios }) {
           </table>
         </div>
       </div>
+
+      {/* Modal de confirmación de eliminación de venta */}
+      {ventaAEliminar && (
+        <div
+          onClick={() => !eliminando && setVentaAEliminar(null)}
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h4 className="text-lg font-bold text-slate-800 dark:text-white">
+                Eliminar Venta #{ventaAEliminar.id}
+              </h4>
+              <button
+                onClick={() => !eliminando && setVentaAEliminar(null)}
+                className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              Se eliminará permanentemente esta venta de{' '}
+              <strong className="text-emerald-600 dark:text-emerald-400">
+                ${Number(ventaAEliminar.total).toFixed(2)}
+              </strong>{' '}
+              realizada por <strong>{ventaAEliminar.perfiles?.nombre || 'Usuario'}</strong>.
+            </p>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={devolverStock}
+                onChange={(e) => setDevolverStock(e.target.checked)}
+                className="mt-0.5 rounded accent-indigo-600"
+              />
+              <span className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
+                <strong>Devolver productos al inventario:</strong> suma automáticamente las unidades
+                de esta venta nuevamente al stock del almacén.
+              </span>
+            </label>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={eliminando}
+                onClick={() => setVentaAEliminar(null)}
+                className="px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={eliminando}
+                onClick={confirmarEliminacion}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-red-600 hover:bg-red-700 disabled:bg-red-400 rounded-xl cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+                {eliminando ? 'Eliminando...' : 'Sí, eliminar venta'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

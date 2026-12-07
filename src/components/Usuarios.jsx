@@ -77,11 +77,16 @@ export default function Usuarios({
     }
   };
 
+  const inputBase =
+    'w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500';
+
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-2xl font-bold text-slate-800">Usuarios y Contraseñas</h2>
-        <p className="text-sm text-slate-500">
+        <h2 className="text-2xl font-bold text-slate-800 dark:text-slate-100">
+          Usuarios y Contraseñas
+        </h2>
+        <p className="text-sm text-slate-500 dark:text-slate-400">
           Crea cuentas para tus vendedores y administra sus accesos directamente desde el sistema
         </p>
       </div>
@@ -90,14 +95,14 @@ export default function Usuarios({
         <div
           className={`flex items-center gap-2 px-4 py-3 rounded-xl text-sm font-medium border ${
             aviso.tipo === 'ok'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-              : 'bg-red-50 border-red-200 text-red-800'
+              ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300'
+              : 'bg-red-50 dark:bg-red-950/50 border-red-200 dark:border-red-900 text-red-800 dark:text-red-300'
           }`}
         >
           {aviso.tipo === 'ok' ? (
-            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+            <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
           ) : (
-            <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />
+            <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0" />
           )}
           {aviso.texto}
         </div>
@@ -105,16 +110,16 @@ export default function Usuarios({
 
       <form
         onSubmit={handleCrear}
-        className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm space-y-4"
+        className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4"
       >
-        <div className="flex items-center gap-2 text-slate-800 font-semibold">
-          <UserPlus className="w-5 h-5 text-indigo-600" />
+        <div className="flex items-center gap-2 text-slate-800 dark:text-slate-100 font-semibold">
+          <UserPlus className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
           <h3>Registrar Nuevo Usuario</h3>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">
+            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
               Nombre completo
             </label>
             <input
@@ -123,12 +128,12 @@ export default function Usuarios({
               placeholder="Ej: Carlos Pérez"
               value={form.nombre}
               onChange={(e) => setForm({ ...form, nombre: e.target.value })}
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className={inputBase}
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">
+            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
               Usuario (para iniciar sesión)
             </label>
             <input
@@ -143,12 +148,12 @@ export default function Usuarios({
                   usuario: e.target.value.replace(/[^a-zA-Z0-9._-]/g, '').toLowerCase(),
                 })
               }
-              className="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className={inputBase}
             />
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">
+            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
               Contraseña (mín. 6)
             </label>
             <div className="relative">
@@ -159,12 +164,12 @@ export default function Usuarios({
                 placeholder="Clave del vendedor"
                 value={form.password}
                 onChange={(e) => setForm({ ...form, password: e.target.value })}
-                className="w-full pl-3 pr-9 py-2 border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className={`${inputBase} pr-9`}
               />
               <button
                 type="button"
                 onClick={() => setVerClave(!verClave)}
-                className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
               >
                 {verClave ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
@@ -172,11 +177,13 @@ export default function Usuarios({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">Rol</label>
+            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+              Rol
+            </label>
             <select
               value={form.rol}
               onChange={(e) => setForm({ ...form, rol: e.target.value })}
-              className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className={inputBase}
             >
               <option value="vendedor">Vendedor</option>
               <option value="admin">Administrador</option>
@@ -187,7 +194,7 @@ export default function Usuarios({
             <button
               type="submit"
               disabled={guardando}
-              className="w-full flex items-center justify-center gap-1.5 px-4 py-2 bg-indigo-600 text-white text-sm font-semibold rounded-lg hover:bg-indigo-700 disabled:bg-indigo-300 cursor-pointer"
+              className="w-full flex items-center justify-center gap-1.5 px-4 py-2 bg-indigo-600 text-white text-sm font-semibold rounded-lg hover:bg-indigo-700 disabled:bg-indigo-400 cursor-pointer"
             >
               <UserPlus className="w-4 h-4" />
               {guardando ? 'Creando...' : 'Crear Usuario'}
@@ -196,15 +203,15 @@ export default function Usuarios({
         </div>
       </form>
 
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200">
-          <h3 className="text-base font-semibold text-slate-800">
+      <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+          <h3 className="text-base font-semibold text-slate-800 dark:text-slate-100">
             Cuentas Registradas ({usuarios.length})
           </h3>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
-            <thead className="bg-slate-50 text-slate-600 uppercase text-xs">
+            <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 uppercase text-xs">
               <tr>
                 <th className="px-5 py-3">Nombre</th>
                 <th className="px-5 py-3">Usuario</th>
@@ -213,35 +220,37 @@ export default function Usuarios({
                 <th className="px-5 py-3 text-right">Acciones</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-200">
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {usuarios.map((u) => {
                 const esMiCuenta = u.id === perfilActual.id;
                 const editandoClave = editClaveId === u.id;
 
                 return (
-                  <tr key={u.id} className="hover:bg-slate-50">
-                    <td className="px-5 py-3 font-medium text-slate-800">{u.nombre}</td>
-                    <td className="px-5 py-3 font-mono text-xs text-indigo-700 font-semibold">
+                  <tr key={u.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                    <td className="px-5 py-3 font-medium text-slate-800 dark:text-slate-100">
+                      {u.nombre}
+                    </td>
+                    <td className="px-5 py-3 font-mono text-xs text-indigo-700 dark:text-indigo-400 font-semibold">
                       @{u.usuario || u.email}
                     </td>
                     <td className="px-5 py-3">
                       {u.rol === 'admin' ? (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-semibold bg-indigo-100 text-indigo-700 rounded-full">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-semibold bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 rounded-full">
                           <ShieldCheck className="w-3.5 h-3.5" /> Admin
                         </span>
                       ) : (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-semibold bg-slate-100 text-slate-700 rounded-full">
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded-full">
                           <User className="w-3.5 h-3.5" /> Vendedor
                         </span>
                       )}
                     </td>
                     <td className="px-5 py-3">
                       {u.activo !== false ? (
-                        <span className="px-2.5 py-0.5 text-xs font-semibold bg-emerald-100 text-emerald-700 rounded-full">
+                        <span className="px-2.5 py-0.5 text-xs font-semibold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 rounded-full">
                           Activo
                         </span>
                       ) : (
-                        <span className="px-2.5 py-0.5 text-xs font-semibold bg-red-100 text-red-700 rounded-full">
+                        <span className="px-2.5 py-0.5 text-xs font-semibold bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 rounded-full">
                           Desactivado
                         </span>
                       )}
@@ -254,7 +263,7 @@ export default function Usuarios({
                             placeholder="Nueva clave (mín 6)"
                             value={nuevaClave}
                             onChange={(e) => setNuevaClave(e.target.value)}
-                            className="px-2.5 py-1 border border-indigo-300 rounded-lg text-xs w-40"
+                            className="px-2.5 py-1 bg-white dark:bg-slate-800 border border-indigo-400 text-slate-900 dark:text-slate-100 rounded-lg text-xs w-40"
                           />
                           <button
                             onClick={() => handleGuardarClave(u.id)}
@@ -268,7 +277,7 @@ export default function Usuarios({
                               setEditClaveId(null);
                               setNuevaClave('');
                             }}
-                            className="px-2.5 py-1 bg-slate-100 text-slate-600 text-xs rounded-lg hover:bg-slate-200 cursor-pointer"
+                            className="px-2.5 py-1 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
                           >
                             Cancelar
                           </button>
@@ -280,7 +289,7 @@ export default function Usuarios({
                               setEditClaveId(u.id);
                               setNuevaClave('');
                             }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 text-slate-700 text-xs font-semibold rounded-lg hover:bg-slate-200 cursor-pointer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
                           >
                             <KeyRound className="w-3.5 h-3.5" />
                             Cambiar clave
@@ -291,8 +300,8 @@ export default function Usuarios({
                               onClick={() => handleToggle(u)}
                               className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg cursor-pointer ${
                                 u.activo !== false
-                                  ? 'bg-red-50 text-red-700 hover:bg-red-100'
-                                  : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                  ? 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/60'
+                                  : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
                               }`}
                             >
                               {u.activo !== false ? (

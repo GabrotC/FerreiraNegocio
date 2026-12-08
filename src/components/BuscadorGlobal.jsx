@@ -29,15 +29,19 @@ export default function BuscadorGlobal({
 
   const accesosRapidos = useMemo(() => {
     const base = [
-      { id: esAdmin ? 'dashboard' : 'mis-ventas', label: esAdmin ? 'Panel Ejecutivo y Gráficas' : 'Mi Resumen: Vendido y Cobrado', icon: LayoutDashboard },
-      { id: 'pos', label: 'Nuevo Pedido / Presupuesto', icon: ShoppingCart },
+      {
+        id: esAdmin ? 'dashboard' : 'mis-ventas',
+        label: esAdmin ? 'Panel Ejecutivo y Gráficas' : 'Mi Resumen: Vendido y Cobrado',
+        icon: LayoutDashboard,
+      },
+      { id: 'pos', label: 'Venta Rápida / Cliente Habitual', icon: ShoppingCart },
       { id: 'pedidos', label: 'Cola de Pedidos y Documentos', icon: ClipboardList },
       { id: 'inventario', label: 'Inventario y Catálogo', icon: Package },
-      { id: 'clientes', label: 'Directorio de Clientes y RIF', icon: Building2 },
-      { id: 'cobranzas', label: 'Cuentas por Cobrar (Debe / Haber)', icon: Wallet },
     ];
     if (esAdmin) {
       base.push(
+        { id: 'clientes', label: 'Directorio de Clientes y RIF', icon: Building2 },
+        { id: 'cobranzas', label: 'Cuentas por Cobrar (Debe / Haber)', icon: Wallet },
         { id: 'rutas', label: 'Control de Rutas y Despachos', icon: Map },
         { id: 'proveedores', label: 'Proveedores y Cuentas por Pagar', icon: Truck },
         { id: 'usuarios', label: 'Vendedores y Códigos Internos', icon: Users },
@@ -64,7 +68,7 @@ export default function BuscadorGlobal({
   }, [productos, q]);
 
   const resultadosClientes = useMemo(() => {
-    if (!q) return [];
+    if (!q || !esAdmin) return [];
     return clientes
       .filter(
         (c) =>
@@ -74,7 +78,7 @@ export default function BuscadorGlobal({
           (c.zona || '').toLowerCase().includes(q)
       )
       .slice(0, 5);
-  }, [clientes, q]);
+  }, [clientes, q, esAdmin]);
 
   const resultadosDocs = useMemo(() => {
     if (!q) return [];
@@ -115,7 +119,6 @@ export default function BuscadorGlobal({
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden animate-fade-in"
       >
-        {/* Barra de entrada */}
         <div className="flex items-center gap-3 px-4 py-3.5 border-b border-slate-200 dark:border-slate-800">
           <Search className="w-5 h-5 text-indigo-500 shrink-0" />
           <input
@@ -123,7 +126,11 @@ export default function BuscadorGlobal({
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Busca repuestos, vehículos, clientes, facturas o módulos..."
+            placeholder={
+              esAdmin
+                ? 'Busca repuestos, vehículos, clientes, facturas o módulos...'
+                : 'Busca repuestos, vehículos, tus pedidos o módulos...'
+            }
             className="flex-1 bg-transparent text-sm text-slate-800 dark:text-white placeholder:text-slate-400 focus:outline-none"
           />
           <button
@@ -135,7 +142,6 @@ export default function BuscadorGlobal({
           </button>
         </div>
 
-        {/* Resultados */}
         <div className="max-h-[65vh] overflow-y-auto p-3 space-y-4">
           {sinResultados && (
             <p className="text-center text-sm text-slate-400 py-8">
@@ -143,7 +149,6 @@ export default function BuscadorGlobal({
             </p>
           )}
 
-          {/* Repuestos */}
           {resultadosProductos.length > 0 && (
             <div>
               <p className="px-2.5 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
@@ -206,8 +211,7 @@ export default function BuscadorGlobal({
             </div>
           )}
 
-          {/* Clientes */}
-          {resultadosClientes.length > 0 && (
+          {esAdmin && resultadosClientes.length > 0 && (
             <div>
               <p className="px-2.5 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
                 Clientes
@@ -243,7 +247,6 @@ export default function BuscadorGlobal({
             </div>
           )}
 
-          {/* Documentos */}
           {resultadosDocs.length > 0 && (
             <div>
               <p className="px-2.5 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
@@ -282,7 +285,6 @@ export default function BuscadorGlobal({
             </div>
           )}
 
-          {/* Accesos rápidos a módulos */}
           {accesosFiltrados.length > 0 && (
             <div>
               <p className="px-2.5 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
@@ -308,7 +310,6 @@ export default function BuscadorGlobal({
           )}
         </div>
 
-        {/* Pie informativo */}
         <div className="px-4 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 flex items-center justify-between text-[11px] text-slate-400">
           <span>Búsqueda instantánea en La Chispa Speed 7</span>
           <span>ESC para cerrar</span>

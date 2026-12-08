@@ -67,7 +67,7 @@ export default function Inventario({
   onCrearUnidad,
   onEliminarUnidad,
 }) {
-  const [modoVista, setModoVista] = useState('tarjetas'); // tarjetas | tabla
+  const [modoVista, setModoVista] = useState('tarjetas');
   const [busqueda, setBusqueda] = useState('');
   const [filtroStock, setFiltroStock] = useState('todos');
   const [filtroCategoria, setFiltroCategoria] = useState('todas');
@@ -77,11 +77,10 @@ export default function Inventario({
   const [mostrarFormulario, setMostrarFormulario] = useState(false);
   const [mostrarImportador, setMostrarImportador] = useState(false);
   const [mostrarGestorListas, setMostrarGestorListas] = useState(false);
-  const [pestanaGestor, setPestanaGestor] = useState('categorias'); // categorias | marcas | unidades
+  const [pestanaGestor, setPestanaGestor] = useState('categorias');
   const [nuevoItemLista, setNuevoItemLista] = useState('');
 
-  // Creaciones rápidas inline con el botón "+" junto a cada desplegable
-  const [agregandoRapido, setAgregandoRapido] = useState(null); // 'categoria' | 'marca' | 'unidad' | null
+  const [agregandoRapido, setAgregandoRapido] = useState(null);
   const [textoRapido, setTextoRapido] = useState('');
 
   const [nuevo, setNuevo] = useState({
@@ -124,7 +123,6 @@ export default function Inventario({
     setTimeout(() => setAviso({ tipo: '', texto: '' }), 5000);
   };
 
-  // Listas combinadas dinámicas (BD + productos existentes + defaults)
   const categoriasLista = useMemo(() => {
     const set = new Set(
       (categorias || []).length > 0
@@ -198,13 +196,11 @@ export default function Inventario({
     });
   }, [productos, texto, filtroCategoria, filtroMarca, filtroStock, ordenarPor]);
 
-  // Métricas rápidas del inventario
   const totalDisponibles = productos.filter((p) => p.stock > p.stock_minimo).length;
   const totalBajos = productos.filter((p) => p.stock > 0 && p.stock <= p.stock_minimo).length;
   const totalAgotados = productos.filter((p) => p.stock === 0).length;
   const valorInventario = productos.reduce((acc, p) => acc + Number(p.precio || 0) * Number(p.stock || 0), 0);
 
-  // Añadir opción rápida (categoría / marca / unidad) con el botón "+" inline
   const guardarRapido = async (destinoForm = 'nuevo') => {
     const val = textoRapido.trim();
     if (!val || !agregandoRapido) return;
@@ -238,7 +234,6 @@ export default function Inventario({
     }
   };
 
-  // Añadir desde el Gestor de Listas
   const handleAgregarEnGestor = async (e) => {
     e.preventDefault();
     const val = nuevoItemLista.trim();
@@ -256,7 +251,6 @@ export default function Inventario({
     }
   };
 
-  // Especificaciones extra dinámicas (para Nuevo o Editando)
   const addSpec = (esEdicion, clavePre = '') => {
     const updater = (prev) => ({
       ...prev,
@@ -433,7 +427,6 @@ export default function Inventario({
     setGuardando(false);
   };
 
-  // Descargar plantilla Excel para carga masiva
   const descargarPlantillaExcel = () => {
     const ejemplo = [
       {
@@ -471,7 +464,6 @@ export default function Inventario({
     XLSX.writeFile(wb, 'plantilla_carga_productos_chispa_speed_7.xlsx');
   };
 
-  // Exportar Catálogo Excel
   const exportarCatalogoExcel = () => {
     const datos = productosFiltrados.map((p) => {
       const precioUsd = Number(p.precio);
@@ -501,7 +493,6 @@ export default function Inventario({
     XLSX.writeFile(wb, `catalogo_la_chispa_speed_7_${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
-  // Extraer Catálogo Imprimible / PDF con fotos y specs extra
   const exportarCatalogoPDF = () => {
     const ventana = window.open('', '_blank', 'width=1050,height=780');
     if (!ventana) {
@@ -625,8 +616,7 @@ export default function Inventario({
     'w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500';
 
   return (
-    <div className="space-y-6">
-      {/* Encabezado Principal + Botones de Acción */}
+    <div className="space-y-6 animate-fade-in">
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
         <div>
           <h2 className="text-2xl font-extrabold text-slate-800 dark:text-white tracking-tight">
@@ -688,14 +678,16 @@ export default function Inventario({
             <Printer className="w-4 h-4 text-indigo-500" /> Catálogo PDF
           </button>
 
-          <button
-            type="button"
-            onClick={exportarCatalogoExcel}
-            disabled={productosFiltrados.length === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl disabled:opacity-50 cursor-pointer"
-          >
-            <Download className="w-4 h-4" /> Excel
-          </button>
+          {esAdmin && (
+            <button
+              type="button"
+              onClick={exportarCatalogoExcel}
+              disabled={productosFiltrados.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl disabled:opacity-50 cursor-pointer"
+            >
+              <Download className="w-4 h-4" /> Excel
+            </button>
+          )}
         </div>
       </div>
 
@@ -769,7 +761,6 @@ export default function Inventario({
         </div>
       )}
 
-      {/* Gestor de Categorías, Marcas y Unidades (SOLO ADMIN) */}
       {esAdmin && mostrarGestorListas && (
         <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-indigo-200 dark:border-indigo-900 shadow-sm space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -888,7 +879,6 @@ export default function Inventario({
         </div>
       )}
 
-      {/* Formulario Registrar Nuevo Producto (SOLO ADMIN) */}
       {esAdmin && mostrarFormulario && (
         <form
           onSubmit={handleCrear}
@@ -908,7 +898,6 @@ export default function Inventario({
             </button>
           </div>
 
-          {/* Fila 1: Código, Nombre, Referencia */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
@@ -951,9 +940,7 @@ export default function Inventario({
             </div>
           </div>
 
-          {/* Fila 2: Categoría (+ botón añadir), Marca (+ botón añadir), Unidad (+ botón añadir) */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {/* Categoría con botón + */}
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                 Categoría (Partes de Carros, Motos, etc.)
@@ -984,7 +971,6 @@ export default function Inventario({
               </div>
             </div>
 
-            {/* Marca con botón + */}
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                 Marca del Repuesto
@@ -1016,7 +1002,6 @@ export default function Inventario({
               </div>
             </div>
 
-            {/* Unidad con botón + */}
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                 Unidad / Presentación (ml, L, Pieza, Kit...)
@@ -1048,7 +1033,6 @@ export default function Inventario({
             </div>
           </div>
 
-          {/* Cajón inline cuando pulsa el botón "+" de Categoría / Marca / Unidad */}
           {agregandoRapido && (
             <div className="flex flex-col sm:flex-row gap-2 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800">
               <input
@@ -1090,7 +1074,6 @@ export default function Inventario({
             </div>
           )}
 
-          {/* Fila 3: Precio, Stock, Mínimo, Ubicación y Foto */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
@@ -1171,7 +1154,6 @@ export default function Inventario({
             </div>
           </div>
 
-          {/* Fila 4: Vehículos y Descripción */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
@@ -1199,7 +1181,6 @@ export default function Inventario({
             </div>
           </div>
 
-          {/* Especificaciones Técnicas Adicionales Personalizables */}
           <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
@@ -1277,7 +1258,6 @@ export default function Inventario({
         </form>
       )}
 
-      {/* Panel entrada de stock (SOLO ADMIN) */}
       {esAdmin && entradaProd && (
         <form
           onSubmit={handleGuardarEntrada}
@@ -1329,7 +1309,6 @@ export default function Inventario({
         </form>
       )}
 
-      {/* Pestañas de Categorías Dinámicas */}
       <div className="flex flex-wrap gap-2">
         {['todas', ...categoriasLista].map((cat) => {
           const count =
@@ -1352,7 +1331,6 @@ export default function Inventario({
         })}
       </div>
 
-      {/* Buscador + Filtros + Selector Vista Tarjetas/Tabla */}
       <div className="flex flex-col xl:flex-row gap-3 justify-between">
         <div className="flex flex-col sm:flex-row gap-2.5 flex-1">
           <div className="relative flex-1">
@@ -1445,7 +1423,6 @@ export default function Inventario({
         </div>
       </div>
 
-      {/* VISTA 1: TARJETAS VISUALES */}
       {modoVista === 'tarjetas' ? (
         productosFiltrados.length === 0 ? (
           <div className="bg-white dark:bg-slate-900 p-12 rounded-2xl border border-slate-200 dark:border-slate-800 text-center space-y-2">
@@ -1468,7 +1445,6 @@ export default function Inventario({
                   key={prod.id}
                   className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs hover:shadow-md hover:border-indigo-300 dark:hover:border-indigo-700 transition overflow-hidden flex flex-col"
                 >
-                  {/* Imagen grande superior */}
                   <div
                     onClick={() => setFichaProd(prod)}
                     className="relative h-44 bg-slate-100 dark:bg-slate-950 flex items-center justify-center overflow-hidden cursor-pointer group"
@@ -1483,7 +1459,6 @@ export default function Inventario({
                       <ImageIcon className="w-12 h-12 text-slate-300 dark:text-slate-700" />
                     )}
 
-                    {/* Badge de stock */}
                     <span
                       className={`absolute top-2.5 right-2.5 px-2.5 py-1 text-[11px] font-bold rounded-full shadow-sm ${
                         prod.stock === 0
@@ -1505,7 +1480,6 @@ export default function Inventario({
                     )}
                   </div>
 
-                  {/* Contenido tarjeta */}
                   <div className="p-4 flex-1 flex flex-col justify-between gap-3">
                     <div className="space-y-1.5">
                       <div className="flex flex-wrap gap-1">
@@ -1619,7 +1593,6 @@ export default function Inventario({
           </div>
         )
       ) : (
-        /* VISTA 2: TABLA COMPACTA */
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
@@ -1809,7 +1782,6 @@ export default function Inventario({
         </div>
       )}
 
-      {/* Historial de Movimientos (SOLO ADMIN) */}
       {esAdmin && (
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
@@ -1886,7 +1858,6 @@ export default function Inventario({
         </div>
       )}
 
-      {/* Modal: Ficha Técnica Completa */}
       {fichaProd && (
         <div
           onClick={() => setFichaProd(null)}
@@ -1985,8 +1956,8 @@ export default function Inventario({
                   </p>
                   <p>
                     <strong>Existencia actual:</strong>{' '}
-                    <span className="font-bold">{fichaProd.stock}</span> (mínimo:{' '}
-                    {fichaProd.stock_minimo})
+                    <span className="font-bold">{fichaProd.stock}</span>
+                    {esAdmin && ` (mínimo: ${fichaProd.stock_minimo})`}
                   </p>
                   {fichaProd.ubicacion && (
                     <p>
@@ -2033,7 +2004,6 @@ export default function Inventario({
         </div>
       )}
 
-      {/* Modal Amplio de Edición de Producto (SOLO ADMIN) */}
       {esAdmin && editando && (
         <div
           onClick={() => !guardando && cancelarEdicion()}
@@ -2212,7 +2182,6 @@ export default function Inventario({
               </div>
             </div>
 
-            {/* Foto en edición */}
             <div className="flex items-center gap-4 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800">
               {editPreviewFoto ? (
                 <img
@@ -2236,7 +2205,6 @@ export default function Inventario({
               </label>
             </div>
 
-            {/* Especificaciones extra en edición */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
@@ -2298,7 +2266,6 @@ export default function Inventario({
         </div>
       )}
 
-      {/* Modal Importador Inteligente Excel / PDF + Fotos */}
       <ImportadorCatalogo
         abierto={mostrarImportador}
         onCerrar={(msgExito) => {
@@ -2313,4 +2280,4 @@ export default function Inventario({
       />
     </div>
   );
-}
+}ks

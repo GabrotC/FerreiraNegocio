@@ -73,6 +73,7 @@ export default function App() {
   const [unidades, setUnidades] = useState([]);
   const [productos, setProductos] = useState([]);
   const [clientes, setClientes] = useState([]);
+  const [estadoCreditoClientes, setEstadoCreditoClientes] = useState([]);
   const [ventas, setVentas] = useState([]);
   const [pagosClientes, setPagosClientes] = useState([]);
   const [movimientos, setMovimientos] = useState([]);
@@ -89,7 +90,6 @@ export default function App() {
     localStorage.setItem('fn_tema', tema);
   }, [tema]);
 
-  // Atajo global Ctrl + K / Cmd + K para abrir el buscador rápido
   useEffect(() => {
     const onKeyDown = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -153,7 +153,15 @@ export default function App() {
     setVista((actual) => {
       if (!actual) return data.rol === 'admin' ? 'dashboard' : 'mis-ventas';
       if (data.rol === 'admin') return actual === 'mis-ventas' ? 'dashboard' : actual;
-      return ['dashboard', 'usuarios', 'configuracion', 'rutas', 'proveedores'].includes(actual)
+      return [
+        'dashboard',
+        'usuarios',
+        'configuracion',
+        'rutas',
+        'proveedores',
+        'clientes',
+        'cobranzas',
+      ].includes(actual)
         ? 'mis-ventas'
         : actual;
     });
@@ -165,6 +173,16 @@ export default function App() {
 
   const cargarDatos = useCallback(async () => {
     if (!perfil) return;
+    const admin = perfil.rol === 'admin';
+    const colsClientes = admin
+      ? '*'
+      : 'id, codigo_interno, razon_social, zona, limite_credito, dias_credito_default';
+
+    const ventasQuery = supabase
+      .from('ventas')
+      .select(SELECT_VENTAS)
+      .order('fecha', { ascending: false });
+    if (!admin) ventasQuery.eq('vendedor_id', perfil.id);
 
     const [
       { data: cfg },
@@ -175,7 +193,7 @@ export default function App() {
       { data: prods },
       { data: clis },
       { data: vts },
-      { data: pags },
+      { data: credRes },
     ] = await Promise.all([
       supabase.from('configuracion_empresa').select('*').eq('id', 1).maybeSingle(),
       supabase.from('metodos_pago').select('*').order('orden', { ascending: true }),
@@ -183,17 +201,9 @@ export default function App() {
       supabase.from('categorias').select('*').order('nombre', { ascending: true }),
       supabase.from('unidades_medida').select('*').order('nombre', { ascending: true }),
       supabase.from('productos').select('*').eq('activo', true).order('nombre', { ascending: true }),
-      supabase.from('clientes').select('*').eq('activo', true).order('razon_social', { ascending: true }),
-      supabase.from('ventas').select(SELECT_VENTAS).order('fecha', { ascending: false }),
-      supabase
-        .from('pagos_clientes')
-        .select(`
-          id, venta_id, cliente_id, vendedor_id, monto, metodo_pago, referencia_pago, notas, fecha,
-          ventas ( numero_documento ),
-          clientes ( codigo_interno, razon_social )
-        `)
-        .order('fecha', { ascending: false })
-        .limit(100),
+      supabase.from('clientes').select(colsClientes).eq('activo', true).order('razon_social', { ascending: true }),
+      ventasQuery,
+      supabase.rpc('resumen_credito_clientes'),
     ]);
 
     if (cfg) setConfig(cfg);
@@ -204,10 +214,11 @@ export default function App() {
     if (prods) setProductos(prods);
     if (clis) setClientes(clis);
     if (vts) setVentas(vts);
-    if (pags) setPagosClientes(pags);
+    if (credRes) setEstadoCreditoClientes(credRes);
 
-    if (perfil.rol === 'admin') {
+    if (admin) {
       const [
+        { data: pags },
         { data: movs },
         { data: users },
         { data: rts },
@@ -215,6 +226,15 @@ export default function App() {
         { data: cmps },
         { data: pagsProv },
       ] = await Promise.all([
+        supabase
+          .from('pagos_clientes')
+          .select(`
+            id, venta_id, cliente_id, vendedor_id, monto, metodo_pago, referencia_pago, notas, fecha,
+            ventas ( numero_documento ),
+            clientes ( codigo_interno, razon_social )
+          `)
+          .order('fecha', { ascending: false })
+          .limit(100),
         supabase
           .from('movimientos_inventario')
           .select('id, tipo, cantidad, motivo, fecha, productos ( nombre ), perfiles ( nombre )')
@@ -261,6 +281,7 @@ export default function App() {
           .limit(100),
       ]);
 
+      if (pags) setPagosClientes(pags);
       if (movs) setMovimientos(movs);
       if (users) setUsuarios(users);
       if (rts) setRutas(rts);
@@ -303,7 +324,6 @@ export default function App() {
     };
   }, [perfil, cargarDatos, cargarPerfil]);
 
-  // Insignias de notificación
   const pedidosEnColaCount = useMemo(
     () => ventas.filter((v) => v.estado === 'en_cola').length,
     [ventas]
@@ -320,7 +340,6 @@ export default function App() {
     }).length;
   }, [ventas]);
 
-  // Subida de archivos
   const subirFotoProducto = async (archivo) => {
     if (!archivo) return { ok: true, url: '' };
     const ext = archivo.name.split('.').pop()?.toLowerCase() || 'jpg';
@@ -365,7 +384,6 @@ export default function App() {
     }
   };
 
-  // Acciones de Pedidos y Presupuestos
   const crearPedidoOPresupuesto = async ({
     carrito,
     clienteId,
@@ -442,7 +460,6 @@ export default function App() {
     return { ok: true };
   };
 
-  // Acciones de Clientes y Cobranzas
   const crearCliente = async ({ archivoRif, ...datos }) => {
     let docUrl = '';
     let docNombre = '';
@@ -513,7 +530,6 @@ export default function App() {
     return { ok: true };
   };
 
-  // Acciones de Control de Rutas
   const crearRuta = async (datos) => {
     const { error } = await supabase.from('rutas').insert([datos]);
     if (error) return { ok: false, error: error.message };
@@ -548,7 +564,6 @@ export default function App() {
     await cargarDatos();
   };
 
-  // Acciones de Proveedores y Cuentas por Pagar
   const crearProveedor = async (datos) => {
     const { error } = await supabase.from('proveedores').insert([datos]);
     if (error) return { ok: false, error: error.message };
@@ -633,7 +648,6 @@ export default function App() {
     return { ok: true };
   };
 
-  // Acciones de Configuración, Métodos, Marcas, Categorías y Unidades
   const guardarConfig = async (campos) => {
     const { error } = await supabase
       .from('configuracion_empresa')
@@ -701,7 +715,6 @@ export default function App() {
     await cargarDatos();
   };
 
-  // Acciones de Inventario + Importador Masivo con Fotos
   const crearProducto = async ({
     codigo_interno,
     referencia,
@@ -836,7 +849,6 @@ export default function App() {
         onProgreso(lote.length, lote.length, 'Guardando productos en la base de datos...');
       }
 
-      // Insertar en lotes de 50 para máxima estabilidad
       for (let i = 0; i < filasInsertar.length; i += 50) {
         const chunk = filasInsertar.slice(i, i + 50);
         const { error } = await supabase.from('productos').insert(chunk);
@@ -901,7 +913,6 @@ export default function App() {
     return { ok: true };
   };
 
-  // Acciones de Usuarios
   const crearUsuario = async ({ codigo_interno, usuario, nombre, password, rol }) => {
     const { error } = await supabase.rpc('crear_usuario_sistema', {
       p_usuario: usuario,
@@ -1058,7 +1069,7 @@ export default function App() {
 
         <button onClick={() => irAVista('pos')} className={navBtn('pos')}>
           <span className="flex items-center gap-3">
-            <ShoppingCart className="w-4 h-4" /> Pedido / Presupuesto
+            <ShoppingCart className="w-4 h-4" /> Ventas / Presupuestos
           </span>
         </button>
 
@@ -1080,29 +1091,29 @@ export default function App() {
           </span>
         </button>
 
-        <button onClick={() => irAVista('clientes')} className={navBtn('clientes')}>
-          <span className="flex items-center gap-3">
-            <Building2 className="w-4 h-4" /> Clientes
-          </span>
-          <span className="text-[11px] opacity-70">{clientes.length}</span>
-        </button>
-
-        <button onClick={() => irAVista('cobranzas')} className={navBtn('cobranzas')}>
-          <span className="flex items-center gap-3">
-            <Wallet className="w-4 h-4" /> Cuentas por Cobrar
-          </span>
-          {cuentasVencidasCount > 0 && (
-            <span className="px-2 py-0.5 text-[10px] font-extrabold bg-red-500 text-white rounded-full">
-              {cuentasVencidasCount}
-            </span>
-          )}
-        </button>
-
         {esAdmin && (
           <>
             <div className="pt-3 pb-1 px-3 text-[10px] font-bold uppercase tracking-widest text-slate-500">
               Administración
             </div>
+
+            <button onClick={() => irAVista('clientes')} className={navBtn('clientes')}>
+              <span className="flex items-center gap-3">
+                <Building2 className="w-4 h-4" /> Clientes
+              </span>
+              <span className="text-[11px] opacity-70">{clientes.length}</span>
+            </button>
+
+            <button onClick={() => irAVista('cobranzas')} className={navBtn('cobranzas')}>
+              <span className="flex items-center gap-3">
+                <Wallet className="w-4 h-4" /> Cuentas por Cobrar
+              </span>
+              {cuentasVencidasCount > 0 && (
+                <span className="px-2 py-0.5 text-[10px] font-extrabold bg-red-500 text-white rounded-full">
+                  {cuentasVencidasCount}
+                </span>
+              )}
+            </button>
 
             <button onClick={() => irAVista('rutas')} className={navBtn('rutas')}>
               <span className="flex items-center gap-3">
@@ -1159,12 +1170,10 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex transition-colors">
-      {/* Sidebar escritorio */}
       <aside className="hidden md:flex w-64 bg-slate-900 border-r border-slate-800 text-slate-100 flex-col shrink-0 sticky top-0 h-screen">
         {contenidoSidebar}
       </aside>
 
-      {/* Drawer móvil */}
       {menuMovilAbierto && (
         <div
           onClick={() => setMenuMovilAbierto(false)}
@@ -1179,9 +1188,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Área Principal */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Barra Superior Glass */}
         <header className="sticky top-0 z-30 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 md:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 flex-wrap">
             <button
@@ -1192,21 +1199,21 @@ export default function App() {
               <Menu className="w-5 h-5" />
             </button>
 
-            {/* Botón Buscador Global Ctrl+K */}
             <button
               type="button"
               onClick={() => setBuscadorAbierto(true)}
               className="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-300 text-xs font-medium border border-slate-200 dark:border-slate-700 transition cursor-pointer"
             >
               <Search className="w-3.5 h-3.5 text-indigo-500" />
-              <span className="hidden sm:inline">Buscar repuesto, cliente o factura...</span>
+              <span className="hidden sm:inline">
+                {esAdmin ? 'Buscar repuesto, cliente o factura...' : 'Buscar repuesto o pedido...'}
+              </span>
               <span className="sm:hidden">Buscar...</span>
               <kbd className="hidden lg:inline-block px-1.5 py-0.5 text-[10px] font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded">
                 Ctrl+K
               </kbd>
             </button>
 
-            {/* Tasas en vivo */}
             <div className="flex items-center gap-1.5 text-xs">
               <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-bold border border-emerald-200 dark:border-emerald-900">
                 BCV: Bs {Number(config?.tasa_bcv || 1).toFixed(2)}
@@ -1219,13 +1226,12 @@ export default function App() {
             </div>
           </div>
 
-          {/* Botones Rápidos */}
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               onClick={() => irAVista('pos')}
               className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs cursor-pointer transition"
             >
-              + Pedido
+              + Venta
             </button>
             <button
               onClick={() => irAVista('pedidos')}
@@ -1233,18 +1239,22 @@ export default function App() {
             >
               Cola ({pedidosEnColaCount})
             </button>
-            <button
-              onClick={() => irAVista('clientes')}
-              className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer transition"
-            >
-              + Cliente
-            </button>
-            <button
-              onClick={() => irAVista('cobranzas')}
-              className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-300 text-xs font-bold cursor-pointer transition"
-            >
-              Cobranzas
-            </button>
+            {esAdmin && (
+              <>
+                <button
+                  onClick={() => irAVista('clientes')}
+                  className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer transition"
+                >
+                  + Cliente
+                </button>
+                <button
+                  onClick={() => irAVista('cobranzas')}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-300 text-xs font-bold cursor-pointer transition"
+                >
+                  Cobranzas
+                </button>
+              </>
+            )}
             <button
               onClick={() => irAVista('inventario')}
               className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer transition"
@@ -1286,6 +1296,7 @@ export default function App() {
               productos={productos}
               clientes={clientes}
               ventas={ventas}
+              estadoCreditoClientes={estadoCreditoClientes}
               metodosPago={metodosPago}
               config={config}
               usuarioActual={perfil}
@@ -1331,7 +1342,7 @@ export default function App() {
             />
           )}
 
-          {vista === 'clientes' && (
+          {vista === 'clientes' && esAdmin && (
             <Clientes
               esAdmin={esAdmin}
               clientes={clientes}
@@ -1344,7 +1355,7 @@ export default function App() {
             />
           )}
 
-          {vista === 'cobranzas' && (
+          {vista === 'cobranzas' && esAdmin && (
             <CuentasPorCobrar
               esAdmin={esAdmin}
               ventas={ventas}
@@ -1410,7 +1421,6 @@ export default function App() {
         </main>
       </div>
 
-      {/* Buscador Global Ctrl+K */}
       <BuscadorGlobal
         abierto={buscadorAbierto}
         onCerrar={() => setBuscadorAbierto(false)}

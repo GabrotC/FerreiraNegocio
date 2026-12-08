@@ -1,43 +1,140 @@
 import { useState, useMemo } from 'react';
 import {
-  Search, ShoppingCart, Plus, Minus, Trash2, CheckCircle2, AlertCircle, Image as ImageIcon, X,
+  Search, ShoppingCart, Plus, Minus, Trash2, CheckCircle2, AlertCircle,
+  Image as ImageIcon, X, FileText, Send, ShieldAlert, Car, CheckCheck, Percent,
 } from 'lucide-react';
+import { imprimirDocumento } from '../lib/documentosPrint';
 
-export default function PuntoVenta({ productos, usuarioActual, onRegistrarVenta }) {
+export default function PuntoVenta({
+  esAdmin,
+  productos,
+  clientes,
+  ventas,
+  metodosPago,
+  config,
+  usuarioActual,
+  onCrearPedidoOPresupuesto,
+  onIrAPedidos,
+}) {
   const [busqueda, setBusqueda] = useState('');
   const [filtroMarca, setFiltroMarca] = useState('todas');
+  const [filtroCategoria, setFiltroCategoria] = useState('todas');
   const [carrito, setCarrito] = useState([]);
+
+  // Configuración del documento / pedido
+  const [tipoDocumento, setTipoDocumento] = useState('pedido'); // pedido | presupuesto
+  const [clienteId, setClienteId] = useState('');
+  const [condicionPago, setCondicionPago] = useState('contado'); // contado | credito
+  const [diasCredito, setDiasCredito] = useState('15');
+  const [metodoPago, setMetodoPago] = useState('Efectivo ($)');
+  const [descuentoAdicional, setDescuentoAdicional] = useState('0');
+  const [estaPagado, setEstaPagado] = useState(true);
+  const [aprobarInmediato, setAprobarInmediato] = useState(false);
+  const [observaciones, setObservaciones] = useState('');
+
   const [procesando, setProcesando] = useState(false);
   const [fotoAmpliada, setFotoAmpliada] = useState(null);
-  const [mensaje, setMensaje] = useState({ tipo: '', texto: '' });
+  const [mensaje, setMensaje] = useState({ tipo: '', texto: '', ventaCreada: null });
+
+  const tasaBcv = Number(config?.tasa_bcv || 1);
+  const descBinanceRef = Number(config?.descuento_binance_pct || 0);
+
+  const metodosActivos = useMemo(() => {
+    const lista = (metodosPago || []).filter((m) => m.activo !== false);
+    if (lista.length > 0) return lista;
+    return [
+      { id: 1, nombre: 'Pago Móvil', descuento_pct: 0 },
+      { id: 2, nombre: 'Punto de Venta', descuento_pct: 0 },
+      { id: 3, nombre: 'Efectivo ($)', descuento_pct: 0 },
+      { id: 4, nombre: 'Zelle', descuento_pct: 0 },
+      { id: 5, nombre: 'Transferencia', descuento_pct: 0 },
+      { id: 6, nombre: 'Binance', descuento_pct: 0 },
+    ];
+  }, [metodosPago]);
+
+  const metodoSeleccionadoObj = useMemo(() => {
+    return metodosActivos.find((m) => m.nombre === metodoPago) || metodosActivos[0];
+  }, [metodosActivos, metodoPago]);
 
   const marcasDisponibles = useMemo(() => {
-    return [
-      ...new Set(productos.map((p) => (p.marca || '').trim()).filter(Boolean)),
-    ].sort((a, b) => a.localeCompare(b));
+    return [...new Set(productos.map((p) => (p.marca || '').trim()).filter(Boolean))].sort((a, b) =>
+      a.localeCompare(b)
+    );
   }, [productos]);
+
+  const categoriasDisponibles = useMemo(() => {
+    return [...new Set(productos.map((p) => (p.categoria || '').trim()).filter(Boolean))].sort();
+  }, [productos]);
+
+  // Cliente seleccionado y verificación en tiempo real de su estado de crédito
+  const clienteObj = useMemo(
+    () => (clientes || []).find((c) => String(c.id) === String(clienteId)) || null,
+    [clientes, clienteId]
+  );
+
+  const estadoCreditoCliente = useMemo(() => {
+    if (!clienteObj) return null;
+    const hoy = Date.now();
+    let deuda = 0;
+    let vencidas = 0;
+    let maxMora = 0;
+
+    (ventas || []).forEach((v) => {
+      if (v.estado !== 'aprobado' || String(v.cliente_id) !== String(clienteObj.id)) return;
+      const tot = Number(v.total || 0);
+      const pag = v.estado_pago === 'pagado' ? tot : Number(v.monto_pagado || 0);
+      const pend = Math.max(0, tot - pag);
+      if (pend > 0.01) {
+        deuda += pend;
+        if (v.fecha_vencimiento) {
+          const dias = Math.floor((hoy - new Date(v.fecha_vencimiento).getTime()) / 86400000);
+          if (dias > 0) {
+            vencidas += 1;
+            maxMora = Math.max(maxMora, dias);
+          }
+        }
+      }
+    });
+
+    const limite = Number(clienteObj.limite_credito || 0);
+    const disponible = Math.max(0, limite - deuda);
+    return { deuda, vencidas, maxMora, limite, disponible };
+  }, [clienteObj, ventas]);
+
+  const handleSeleccionarCliente = (nuevoId) => {
+    setClienteId(nuevoId);
+    const cli = (clientes || []).find((c) => String(c.id) === String(nuevoId));
+    if (cli && cli.dias_credito_default !== undefined) {
+      setDiasCredito(String(cli.dias_credito_default || 15));
+    }
+  };
 
   const q = busqueda.trim().toLowerCase();
   const productosFiltrados = productos.filter((p) => {
     const coincideTexto =
       !q ||
       p.nombre.toLowerCase().includes(q) ||
+      (p.codigo_interno || '').toLowerCase().includes(q) ||
       (p.referencia || '').toLowerCase().includes(q) ||
       (p.marca || '').toLowerCase().includes(q) ||
       (p.categoria || '').toLowerCase().includes(q) ||
+      (p.vehiculos_compatibles || '').toLowerCase().includes(q) ||
       (p.descripcion || '').toLowerCase().includes(q);
 
     if (!coincideTexto) return false;
     if (filtroMarca !== 'todas' && (p.marca || '').trim() !== filtroMarca) return false;
+    if (filtroCategoria !== 'todas' && (p.categoria || '').trim() !== filtroCategoria) return false;
     return true;
   });
 
+  const esPresupuesto = tipoDocumento === 'presupuesto';
+
   const agregarAlCarrito = (producto) => {
-    if (producto.stock <= 0) return;
+    if (!esPresupuesto && producto.stock <= 0) return;
     setCarrito((prev) => {
       const existe = prev.find((i) => i.producto.id === producto.id);
       if (existe) {
-        if (existe.cantidad >= producto.stock) return prev;
+        if (!esPresupuesto && existe.cantidad >= producto.stock) return prev;
         return prev.map((i) =>
           i.producto.id === producto.id ? { ...i, cantidad: i.cantidad + 1 } : i
         );
@@ -52,72 +149,190 @@ export default function PuntoVenta({ productos, usuarioActual, onRegistrarVenta 
         .map((item) => {
           if (item.producto.id !== productoId) return item;
           const nuevaCant = item.cantidad + delta;
-          if (nuevaCant > item.producto.stock) return item;
+          if (!esPresupuesto && nuevaCant > item.producto.stock) return item;
           return { ...item, cantidad: nuevaCant };
         })
         .filter((item) => item.cantidad > 0)
     );
   };
 
-  const totalCarrito = carrito.reduce(
+  // Cálculos exactos (misma fórmula que la función RPC en PostgreSQL)
+  const subtotalCarrito = carrito.reduce(
     (acc, item) => acc + Number(item.producto.precio) * item.cantidad,
     0
   );
+  const descMetodoPct = Number(metodoSeleccionadoObj?.descuento_pct || 0);
+  const descAdicPct = Math.max(0, Math.min(100, parseFloat(descuentoAdicional) || 0));
+  const pctTotal = Math.min(100, descMetodoPct + descAdicPct);
+  const descuentoTotal = Number(((subtotalCarrito * pctTotal) / 100).toFixed(2));
+  const totalFinal = Math.max(0, Number((subtotalCarrito - descuentoTotal).toFixed(2)));
 
-  const confirmarVenta = async () => {
+  // Verificar bloqueo de crédito para el pedido actual
+  const bloqueoCredito = useMemo(() => {
+    if (condicionPago !== 'credito') return null;
+    if (!clienteObj) return 'Selecciona un cliente para emitir ventas a crédito.';
+    if (!estadoCreditoCliente) return null;
+    if (estadoCreditoCliente.vencidas > 0) {
+      return `Cliente SIN CRÉDITO: tiene ${estadoCreditoCliente.vencidas} cuenta(s) vencida(s) (hasta ${estadoCreditoCliente.maxMora} días de mora).`;
+    }
+    if (estadoCreditoCliente.limite <= 0) {
+      return 'Cliente SIN CRÉDITO: tiene límite de crédito en $0.00 (solo contado).';
+    }
+    if (estadoCreditoCliente.deuda + totalFinal > estadoCreditoCliente.limite + 0.01) {
+      return `Excede el crédito disponible ($${estadoCreditoCliente.disponible.toFixed(2)} disponibles de $${estadoCreditoCliente.limite.toFixed(2)}).`;
+    }
+    return null;
+  }, [condicionPago, clienteObj, estadoCreditoCliente, totalFinal]);
+
+  const confirmarOperacion = async () => {
     if (carrito.length === 0 || procesando) return;
-    setProcesando(true);
-    setMensaje({ tipo: '', texto: '' });
 
-    const res = await onRegistrarVenta(carrito);
+    if (!esPresupuesto && condicionPago === 'credito' && !clienteId) {
+      setMensaje({ tipo: 'error', texto: 'Debes seleccionar un cliente para ventas a crédito.' });
+      return;
+    }
+
+    if (!esPresupuesto && !esAdmin && bloqueoCredito) {
+      setMensaje({
+        tipo: 'error',
+        texto: `No se puede enviar pedido a crédito: ${bloqueoCredito}`,
+      });
+      return;
+    }
+
+    setProcesando(true);
+    setMensaje({ tipo: '', texto: '', ventaCreada: null });
+
+    const res = await onCrearPedidoOPresupuesto({
+      carrito,
+      clienteId: clienteId ? Number(clienteId) : null,
+      tipoDocumento,
+      condicionPago,
+      diasCredito: condicionPago === 'credito' ? parseInt(diasCredito || '0', 10) : 0,
+      metodoPago: metodoSeleccionadoObj?.nombre || metodoPago,
+      descuentoAdicionalPct: descAdicPct,
+      estaPagado: condicionPago === 'contado' ? estaPagado : false,
+      observaciones: observaciones.trim(),
+      aprobarInmediato: esAdmin && !esPresupuesto && aprobarInmediato,
+    });
+
     if (res.ok) {
       setCarrito([]);
+      setDescuentoAdicional('0');
+      setObservaciones('');
+      const textoExito = esPresupuesto
+        ? `Presupuesto #${res.ventaId} creado correctamente.`
+        : esAdmin && aprobarInmediato
+          ? `Nota de Entrega #${res.ventaId} aprobada y descontada del inventario.`
+          : `Pedido #${res.ventaId} enviado a la Cola del Administrador para su aprobación.`;
+
       setMensaje({
         tipo: 'ok',
-        texto: `Venta #${res.ventaId} registrada por ${usuarioActual.nombre}`,
+        texto: textoExito,
+        ventaCreada: res.venta || null,
       });
     } else {
-      setMensaje({ tipo: 'error', texto: res.error || 'Error al procesar la venta' });
+      setMensaje({ tipo: 'error', texto: res.error || 'Error al procesar el documento' });
     }
     setProcesando(false);
-    setTimeout(() => setMensaje({ tipo: '', texto: '' }), 4000);
   };
+
+  const inputBase =
+    'w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500';
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold text-slate-800 dark:text-slate-100">Punto de Venta</h2>
-        <p className="text-sm text-slate-500 dark:text-slate-400">
-          Vendedor activo:{' '}
-          <strong className="text-indigo-600 dark:text-indigo-400">{usuarioActual.nombre}</strong>
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="text-2xl font-bold text-slate-800 dark:text-slate-100">
+            Nuevo Pedido / Presupuesto
+          </h2>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            Vendedor:{' '}
+            <strong className="text-indigo-600 dark:text-indigo-400">
+              {usuarioActual.nombre}
+              {usuarioActual.codigo_interno ? ` (${usuarioActual.codigo_interno})` : ''}
+            </strong>
+          </p>
+        </div>
+
+        {/* Selector rápido Pedido vs Presupuesto */}
+        <div className="inline-flex rounded-xl bg-white dark:bg-slate-900 p-1 border border-slate-200 dark:border-slate-800 shadow-xs self-start">
+          <button
+            type="button"
+            onClick={() => setTipoDocumento('pedido')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+              !esPresupuesto
+                ? 'bg-indigo-600 text-white'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Send className="w-3.5 h-3.5" /> Pedido / Venta
+          </button>
+          <button
+            type="button"
+            onClick={() => setTipoDocumento('presupuesto')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+              esPresupuesto
+                ? 'bg-amber-500 text-slate-950'
+                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <FileText className="w-3.5 h-3.5" /> Presupuesto
+          </button>
+        </div>
       </div>
 
       {mensaje.texto && (
         <div
-          className={`flex items-center gap-2 px-4 py-3 rounded-xl text-sm font-medium border ${
+          className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-xl text-sm font-medium border ${
             mensaje.tipo === 'ok'
               ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300'
               : 'bg-red-50 dark:bg-red-950/50 border-red-200 dark:border-red-900 text-red-800 dark:text-red-300'
           }`}
         >
-          {mensaje.tipo === 'ok' ? (
-            <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-          ) : (
-            <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400" />
+          <div className="flex items-center gap-2">
+            {mensaje.tipo === 'ok' ? (
+              <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            ) : (
+              <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0" />
+            )}
+            <span>{mensaje.texto}</span>
+          </div>
+          {mensaje.tipo === 'ok' && (
+            <div className="flex items-center gap-2 shrink-0">
+              {mensaje.ventaCreada && (
+                <button
+                  type="button"
+                  onClick={() => imprimirDocumento({ venta: mensaje.ventaCreada, config })}
+                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                >
+                  Imprimir PDF
+                </button>
+              )}
+              {onIrAPedidos && (
+                <button
+                  type="button"
+                  onClick={onIrAPedidos}
+                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                >
+                  Ver Cola / Docs
+                </button>
+              )}
+            </div>
           )}
-          {mensaje.texto}
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 space-y-4">
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+        {/* Catálogo de Repuestos */}
+        <div className="xl:col-span-2 space-y-4">
           <div className="flex flex-col sm:flex-row gap-2.5">
             <div className="relative flex-1">
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
               <input
                 type="text"
-                placeholder="Buscar por nombre, referencia, marca o característica..."
+                placeholder="Buscar por código, nombre, referencia, marca o vehículo compatible..."
                 value={busqueda}
                 onChange={(e) => setBusqueda(e.target.value)}
                 className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -125,9 +340,22 @@ export default function PuntoVenta({ productos, usuarioActual, onRegistrarVenta 
             </div>
 
             <select
+              value={filtroCategoria}
+              onChange={(e) => setFiltroCategoria(e.target.value)}
+              className="px-3 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 sm:w-44"
+            >
+              <option value="todas">Todas las categorías</option>
+              {categoriasDisponibles.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+
+            <select
               value={filtroMarca}
               onChange={(e) => setFiltroMarca(e.target.value)}
-              className="px-3.5 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 sm:w-48"
+              className="px-3 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 sm:w-40"
             >
               <option value="todas">Todas las marcas</option>
               {marcasDisponibles.map((m) => (
@@ -140,7 +368,7 @@ export default function PuntoVenta({ productos, usuarioActual, onRegistrarVenta 
 
           {productosFiltrados.length === 0 ? (
             <div className="bg-white dark:bg-slate-900 p-8 rounded-xl border border-slate-200 dark:border-slate-800 text-center text-sm text-slate-400">
-              No se encontraron productos con ese criterio.
+              No se encontraron repuestos con ese criterio.
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -148,12 +376,15 @@ export default function PuntoVenta({ productos, usuarioActual, onRegistrarVenta 
                 const enCarrito = carrito.find((i) => i.producto.id === prod.id)?.cantidad || 0;
                 const disponible = prod.stock - enCarrito;
                 const agotado = prod.stock === 0;
+                const precioUsd = Number(prod.precio);
+                const precioBin =
+                  descBinanceRef > 0 ? precioUsd * (1 - descBinanceRef / 100) : precioUsd;
 
                 return (
                   <div
                     key={prod.id}
                     className={`bg-white dark:bg-slate-900 p-4 rounded-xl border transition flex flex-col justify-between ${
-                      agotado
+                      agotado && !esPresupuesto
                         ? 'border-red-200 dark:border-red-900/60 opacity-70'
                         : 'border-slate-200 dark:border-slate-800 hover:border-indigo-400 dark:hover:border-indigo-600'
                     }`}
@@ -181,29 +412,42 @@ export default function PuntoVenta({ productos, usuarioActual, onRegistrarVenta 
                       <div className="flex-1 min-w-0">
                         <div className="flex justify-between items-start gap-2">
                           <div className="flex flex-wrap gap-1">
+                            {prod.codigo_interno && (
+                              <span className="font-mono text-[10px] font-bold bg-amber-500/20 text-amber-800 dark:text-amber-300 px-1.5 py-0.5 rounded">
+                                {prod.codigo_interno}
+                              </span>
+                            )}
                             {prod.referencia && (
                               <span className="font-mono text-[10px] font-semibold bg-slate-800 dark:bg-slate-700 text-white px-1.5 py-0.5 rounded">
                                 {prod.referencia}
                               </span>
                             )}
                             {prod.marca && (
-                              <span className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 px-2 py-0.5 rounded-full">
+                              <span className="text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 px-1.5 py-0.5 rounded-full">
                                 {prod.marca}
                               </span>
                             )}
                           </div>
-                          <span className="text-base font-bold text-slate-900 dark:text-white shrink-0">
-                            ${Number(prod.precio).toFixed(2)}
-                          </span>
+                          <div className="text-right shrink-0">
+                            <p className="text-base font-bold text-slate-900 dark:text-white leading-none">
+                              ${precioUsd.toFixed(2)}
+                            </p>
+                            {descBinanceRef > 0 && (
+                              <p className="text-[10px] font-semibold text-amber-600 dark:text-amber-400 mt-0.5">
+                                Bin: ${precioBin.toFixed(2)}
+                              </p>
+                            )}
+                          </div>
                         </div>
 
                         <h3 className="font-semibold text-slate-800 dark:text-slate-100 text-sm mt-1 leading-snug">
                           {prod.nombre}
                         </h3>
 
-                        {prod.descripcion && (
-                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 line-clamp-2">
-                            {prod.descripcion}
+                        {prod.vehiculos_compatibles && (
+                          <p className="text-[11px] text-indigo-600 dark:text-indigo-300 mt-1 flex items-center gap-1 truncate">
+                            <Car className="w-3 h-3 shrink-0" />
+                            <span className="truncate">{prod.vehiculos_compatibles}</span>
                           </p>
                         )}
                       </div>
@@ -212,7 +456,7 @@ export default function PuntoVenta({ productos, usuarioActual, onRegistrarVenta 
                     <div className="flex items-center justify-between mt-3 pt-3 border-t border-slate-100 dark:border-slate-800">
                       {agotado ? (
                         <span className="text-xs font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/50 px-2.5 py-1 rounded-md">
-                          Agotado en almacén
+                          {esPresupuesto ? 'Stock: 0 (Cotizable)' : 'Agotado'}
                         </span>
                       ) : (
                         <span
@@ -222,13 +466,14 @@ export default function PuntoVenta({ productos, usuarioActual, onRegistrarVenta 
                               : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
                           }`}
                         >
-                          Stock: {prod.stock} uds
+                          Stock: {prod.stock} {prod.unidad_medida || 'uds'}
                         </span>
                       )}
 
                       <button
+                        type="button"
                         onClick={() => agregarAlCarrito(prod)}
-                        disabled={disponible <= 0}
+                        disabled={!esPresupuesto && disponible <= 0}
                         className="flex items-center gap-1 px-3 py-1.5 bg-indigo-600 text-white text-xs font-medium rounded-lg hover:bg-indigo-700 disabled:bg-slate-300 dark:disabled:bg-slate-700 disabled:cursor-not-allowed cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" />
@@ -242,76 +487,297 @@ export default function PuntoVenta({ productos, usuarioActual, onRegistrarVenta 
           )}
         </div>
 
-        <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm h-fit sticky top-6">
-          <div className="flex items-center gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
-            <ShoppingCart className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-            <h3 className="font-semibold text-slate-800 dark:text-slate-100">Ticket de Venta</h3>
+        {/* Panel derecho: Configuración del Pedido / Presupuesto + Carrito */}
+        <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm h-fit sticky top-4 space-y-4">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
+            <div className="flex items-center gap-2">
+              {esPresupuesto ? (
+                <FileText className="w-5 h-5 text-amber-500" />
+              ) : (
+                <ShoppingCart className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+              )}
+              <h3 className="font-semibold text-slate-800 dark:text-slate-100">
+                {esPresupuesto ? 'Armar Presupuesto' : 'Armar Pedido'}
+              </h3>
+            </div>
+            <span className="text-xs font-semibold text-slate-400">
+              {carrito.reduce((a, b) => a + b.cantidad, 0)} art.
+            </span>
           </div>
 
-          {carrito.length === 0 ? (
-            <p className="text-sm text-slate-400 text-center py-8">
-              Agrega productos del catálogo para registrar una venta.
-            </p>
-          ) : (
-            <div className="divide-y divide-slate-100 dark:divide-slate-800 my-3 max-h-80 overflow-y-auto">
-              {carrito.map(({ producto, cantidad }) => (
-                <div key={producto.id} className="py-3 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-slate-800 dark:text-slate-100 truncate">
-                      {producto.nombre}
-                    </p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      ${Number(producto.precio).toFixed(2)} x {cantidad} ={' '}
-                      <strong className="text-slate-700 dark:text-slate-200">
-                        ${(Number(producto.precio) * cantidad).toFixed(2)}
-                      </strong>
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      onClick={() => ajustarCantidad(producto.id, -1)}
-                      className="p-1 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 rounded hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
-                    >
-                      <Minus className="w-3.5 h-3.5" />
-                    </button>
-                    <span className="text-sm font-semibold text-slate-800 dark:text-slate-100 w-5 text-center">
-                      {cantidad}
-                    </span>
-                    <button
-                      onClick={() => ajustarCantidad(producto.id, 1)}
-                      disabled={cantidad >= producto.stock}
-                      className="p-1 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 rounded hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      onClick={() => ajustarCantidad(producto.id, -cantidad)}
-                      className="p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 rounded ml-1 cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
+          {/* Selección de Cliente */}
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
+              Cliente asignado {condicionPago === 'credito' ? '*' : '(Recomendado)'}
+            </label>
+            <select
+              value={clienteId}
+              onChange={(e) => handleSeleccionarCliente(e.target.value)}
+              className={inputBase}
+            >
+              <option value="">-- Cliente General / Mostrador --</option>
+              {(clientes || []).map((c) => (
+                <option key={c.id} value={c.id}>
+                  [{c.codigo_interno}] {c.razon_social} {c.zona ? `(${c.zona})` : ''}
+                </option>
               ))}
+            </select>
+
+            {clienteObj && estadoCreditoCliente && (
+              <div className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300">
+                <span>
+                  Límite: <strong>${estadoCreditoCliente.limite.toFixed(2)}</strong>
+                </span>
+                <span>
+                  Debe: <strong className="text-rose-600 dark:text-rose-400">${estadoCreditoCliente.deuda.toFixed(2)}</strong>
+                </span>
+                <span>
+                  Disp: <strong className="text-emerald-600 dark:text-emerald-400">${estadoCreditoCliente.disponible.toFixed(2)}</strong>
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Condición de Pago y Plazo */}
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Condición
+              </label>
+              <select
+                value={condicionPago}
+                onChange={(e) => setCondicionPago(e.target.value)}
+                className={inputBase}
+              >
+                <option value="contado">De Contado</option>
+                <option value="credito">A Crédito</option>
+              </select>
+            </div>
+
+            {condicionPago === 'credito' ? (
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Límite de pago (días)
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  max="180"
+                  value={diasCredito}
+                  onChange={(e) => setDiasCredito(e.target.value)}
+                  className={inputBase}
+                />
+              </div>
+            ) : (
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Estado cobro
+                </label>
+                <select
+                  value={estaPagado ? 'pagado' : 'por_cobrar'}
+                  onChange={(e) => setEstaPagado(e.target.value === 'pagado')}
+                  className={inputBase}
+                >
+                  <option value="pagado">Pagado</option>
+                  <option value="por_cobrar">Por Cobrar</option>
+                </select>
+              </div>
+            )}
+          </div>
+
+          {/* Alerta de Crédito Bloqueado */}
+          {bloqueoCredito && (
+            <div className="flex items-start gap-2 p-2.5 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs">
+              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{bloqueoCredito}</span>
             </div>
           )}
 
-          <div className="border-t border-slate-200 dark:border-slate-800 pt-4 mt-2 space-y-3">
-            <div className="flex justify-between items-center text-base font-bold text-slate-900 dark:text-white">
-              <span>Total a cobrar</span>
-              <span>${totalCarrito.toFixed(2)}</span>
+          {/* Método de Pago y Descuento Adicional */}
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Método de Pago
+              </label>
+              <select
+                value={metodoPago}
+                onChange={(e) => setMetodoPago(e.target.value)}
+                className={inputBase}
+              >
+                {metodosActivos.map((m) => (
+                  <option key={m.id || m.nombre} value={m.nombre}>
+                    {m.nombre} {Number(m.descuento_pct) > 0 ? `(-${m.descuento_pct}%)` : ''}
+                  </option>
+                ))}
+              </select>
             </div>
-            <button
-              onClick={confirmarVenta}
-              disabled={carrito.length === 0 || procesando}
-              className="w-full py-2.5 bg-emerald-600 text-white font-semibold rounded-xl hover:bg-emerald-700 disabled:bg-slate-300 dark:disabled:bg-slate-700 disabled:cursor-not-allowed transition cursor-pointer"
-            >
-              {procesando ? 'Guardando venta...' : 'Confirmar Venta'}
-            </button>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Desc. Adicional (%)
+              </label>
+              <div className="relative">
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  max="100"
+                  value={descuentoAdicional}
+                  onChange={(e) => setDescuentoAdicional(e.target.value)}
+                  className={`${inputBase} pr-7`}
+                />
+                <Percent className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-2.5" />
+              </div>
+            </div>
           </div>
+
+          {/* Carrito de items */}
+          <div className="border-t border-b border-slate-200 dark:border-slate-800 py-2">
+            {carrito.length === 0 ? (
+              <p className="text-xs text-slate-400 text-center py-5">
+                Agrega repuestos del catálogo para armar el {esPresupuesto ? 'presupuesto' : 'pedido'}.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-56 overflow-y-auto">
+                {carrito.map(({ producto, cantidad }) => (
+                  <div key={producto.id} className="py-2 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                        {producto.nombre}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        ${Number(producto.precio).toFixed(2)} x {cantidad} ={' '}
+                        <strong className="text-slate-700 dark:text-slate-200">
+                          ${(Number(producto.precio) * cantidad).toFixed(2)}
+                        </strong>
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => ajustarCantidad(producto.id, -1)}
+                        className="p-1 bg-slate-100 dark:bg-slate-800 rounded hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <span className="text-xs font-bold w-5 text-center">{cantidad}</span>
+                      <button
+                        type="button"
+                        onClick={() => ajustarCantidad(producto.id, 1)}
+                        disabled={!esPresupuesto && cantidad >= producto.stock}
+                        className="p-1 bg-slate-100 dark:bg-slate-800 rounded hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => ajustarCantidad(producto.id, -cantidad)}
+                        className="p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 rounded cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Observaciones */}
+          <div>
+            <input
+              type="text"
+              placeholder="Observaciones / Nota de despacho (opcional)..."
+              value={observaciones}
+              onChange={(e) => setObservaciones(e.target.value)}
+              className={inputBase}
+            />
+          </div>
+
+          {/* Opción solo Admin: Aprobar y emitir Nota de Entrega al instante */}
+          {esAdmin && !esPresupuesto && (
+            <label className="flex items-center gap-2 p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={aprobarInmediato}
+                onChange={(e) => setAprobarInmediato(e.target.checked)}
+                className="accent-indigo-600"
+              />
+              <span className="text-xs text-indigo-900 dark:text-indigo-200 font-medium">
+                Aprobar al instante (descuenta stock y emite Nota de Entrega)
+              </span>
+            </label>
+          )}
+
+          {/* Totales */}
+          <div className="space-y-1.5 text-xs">
+            <div className="flex justify-between text-slate-600 dark:text-slate-300">
+              <span>Subtotal</span>
+              <span>${subtotalCarrito.toFixed(2)}</span>
+            </div>
+            {descMetodoPct > 0 && (
+              <div className="flex justify-between text-amber-700 dark:text-amber-400">
+                <span>Desc. {metodoSeleccionadoObj?.nombre} ({descMetodoPct}%)</span>
+                <span>-${((subtotalCarrito * descMetodoPct) / 100).toFixed(2)}</span>
+              </div>
+            )}
+            {descAdicPct > 0 && (
+              <div className="flex justify-between text-amber-700 dark:text-amber-400">
+                <span>Desc. Adicional ({descAdicPct}%)</span>
+                <span>-${((subtotalCarrito * descAdicPct) / 100).toFixed(2)}</span>
+              </div>
+            )}
+            <div className="flex justify-between items-center text-base font-bold text-slate-900 dark:text-white pt-2 border-t border-slate-200 dark:border-slate-800">
+              <span>Total</span>
+              <span className="text-emerald-600 dark:text-emerald-400">
+                ${totalFinal.toFixed(2)}
+              </span>
+            </div>
+            {tasaBcv > 1 && (
+              <div className="flex justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                <span>Ref. BCV (Bs {tasaBcv.toFixed(2)})</span>
+                <strong>Bs {(totalFinal * tasaBcv).toFixed(2)}</strong>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={confirmarOperacion}
+            disabled={
+              carrito.length === 0 ||
+              procesando ||
+              (!esPresupuesto && !esAdmin && Boolean(bloqueoCredito))
+            }
+            className={`w-full py-2.5 font-bold text-sm rounded-xl transition cursor-pointer flex items-center justify-center gap-2 disabled:bg-slate-300 dark:disabled:bg-slate-700 disabled:text-slate-500 disabled:cursor-not-allowed ${
+              esPresupuesto
+                ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+                : esAdmin && aprobarInmediato
+                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                  : 'bg-indigo-600 hover:bg-indigo-700 text-white'
+            }`}
+          >
+            {esPresupuesto ? (
+              <>
+                <FileText className="w-4 h-4" />
+                {procesando ? 'Guardando...' : 'Guardar Presupuesto'}
+              </>
+            ) : esAdmin && aprobarInmediato ? (
+              <>
+                <CheckCheck className="w-4 h-4" />
+                {procesando ? 'Aprobando...' : 'Emitir Nota de Entrega'}
+              </>
+            ) : (
+              <>
+                <Send className="w-4 h-4" />
+                {procesando ? 'Enviando...' : 'Enviar Pedido a Cola'}
+              </>
+            )}
+          </button>
         </div>
       </div>
 
+      {/* Modal foto ampliada */}
       {fotoAmpliada && (
         <div
           onClick={() => setFotoAmpliada(null)}
@@ -327,7 +793,9 @@ export default function PuntoVenta({ productos, usuarioActual, onRegistrarVenta 
                   {fotoAmpliada.nombre}
                 </h4>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {[fotoAmpliada.referencia, fotoAmpliada.marca].filter(Boolean).join(' · ')}
+                  {[fotoAmpliada.codigo_interno, fotoAmpliada.referencia, fotoAmpliada.marca]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </p>
               </div>
               <button
@@ -342,9 +810,9 @@ export default function PuntoVenta({ productos, usuarioActual, onRegistrarVenta 
               alt={fotoAmpliada.nombre}
               className="w-full max-h-[70vh] object-contain bg-slate-50 dark:bg-slate-950"
             />
-            {fotoAmpliada.descripcion && (
-              <div className="px-4 py-3 text-xs text-slate-600 dark:text-slate-300 border-t border-slate-200 dark:border-slate-800">
-                {fotoAmpliada.descripcion}
+            {fotoAmpliada.vehiculos_compatibles && (
+              <div className="px-4 py-2.5 text-xs text-indigo-700 dark:text-indigo-300 border-t border-slate-200 dark:border-slate-800">
+                <strong>Vehículos:</strong> {fotoAmpliada.vehiculos_compatibles}
               </div>
             )}
           </div>

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Store, Lock, User, AlertCircle, Eye, EyeOff, Sun, Moon } from 'lucide-react';
+import { Zap, Lock, User, AlertCircle, Eye, EyeOff, Sun, Moon } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 
 export default function Login({ tema, onToggleTema }) {
@@ -11,15 +11,9 @@ export default function Login({ tema, onToggleTema }) {
 
   const traducirError = (msg) => {
     const m = (msg || '').toLowerCase();
-    if (m.includes('banned')) {
-      return 'Este usuario fue desactivado por el administrador.';
-    }
-    if (m.includes('invalid login credentials')) {
-      return 'Usuario o contraseña incorrectos.';
-    }
-    if (m.includes('failed to fetch')) {
-      return 'Sin conexión con el servidor. Revisa tu internet e intenta de nuevo.';
-    }
+    if (m.includes('banned')) return 'Este usuario fue desactivado por el administrador.';
+    if (m.includes('invalid login credentials')) return 'Usuario o contraseña incorrectos.';
+    if (m.includes('failed to fetch')) return 'Sin conexión con el servidor. Revisa tu internet.';
     return `Error al entrar: ${msg}`;
   };
 
@@ -32,16 +26,12 @@ export default function Login({ tema, onToggleTema }) {
 
     setError('');
     setCargando(true);
-
     try {
       const { error: authError } = await supabase.auth.signInWithPassword({
         email: identificador,
         password,
       });
-
-      if (authError) {
-        setError(traducirError(authError.message));
-      }
+      if (authError) setError(traducirError(authError.message));
     } catch (err) {
       setError(traducirError(err?.message || 'Error inesperado de red'));
     } finally {
@@ -58,23 +48,21 @@ export default function Login({ tema, onToggleTema }) {
       >
         {tema === 'dark' ? (
           <>
-            <Sun className="w-4 h-4 text-amber-400" />
-            Modo Claro
+            <Sun className="w-4 h-4 text-amber-400" /> Modo Claro
           </>
         ) : (
           <>
-            <Moon className="w-4 h-4 text-indigo-600" />
-            Modo Oscuro
+            <Moon className="w-4 h-4 text-indigo-600" /> Modo Oscuro
           </>
         )}
       </button>
 
       <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl p-8 space-y-6">
         <div className="text-center space-y-2">
-          <div className="w-12 h-12 bg-indigo-600 rounded-xl flex items-center justify-center mx-auto">
-            <Store className="w-6 h-6 text-white" />
+          <div className="w-12 h-12 bg-amber-500 rounded-xl flex items-center justify-center mx-auto shadow-md">
+            <Zap className="w-6 h-6 text-slate-950 fill-slate-950" />
           </div>
-          <h1 className="text-2xl font-bold text-slate-800 dark:text-white">Ferreira Negocio</h1>
+          <h1 className="text-2xl font-bold text-slate-800 dark:text-white">La Chispa Speed 7</h1>
           <p className="text-sm text-slate-500 dark:text-slate-400">
             Ingresa con tu usuario y contraseña
           </p>

@@ -2280,4 +2280,4 @@ export default function Inventario({
       />
     </div>
   );
-}ks
+}

@@ -14,6 +14,7 @@
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",
     "@tailwindcss/vite": "^4.3.5",
+    "jszip": "^3.10.2",
     "lucide-react": "^1.88.0",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",

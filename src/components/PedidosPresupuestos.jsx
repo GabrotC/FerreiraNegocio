@@ -15,7 +15,7 @@ export default function PedidosPresupuestos({
   onEliminarVenta,
   onNuevoDocumento,
 }) {
-  const [pestana, setPestana] = useState('cola'); // cola | presupuestos | notas | rechazados
+  const [pestana, setPestana] = useState('cola');
   const [busqueda, setBusqueda] = useState('');
   const [procesandoId, setProcesandoId] = useState(null);
   const [pedidoARechazar, setPedidoARechazar] = useState(null);
@@ -84,7 +84,10 @@ export default function PedidosPresupuestos({
     setProcesandoId(pedidoARechazar.id);
     const res = await onRechazarPedido(pedidoARechazar.id, motivoRechazo.trim());
     if (res?.ok) {
-      mostrarAviso('ok', `Pedido ${pedidoARechazar.numero_documento || `#${pedidoARechazar.id}`} rechazado.`);
+      mostrarAviso(
+        'ok',
+        `Pedido ${pedidoARechazar.numero_documento || `#${pedidoARechazar.id}`} rechazado.`
+      );
       setPedidoARechazar(null);
       setMotivoRechazo('');
     } else {
@@ -97,7 +100,7 @@ export default function PedidosPresupuestos({
     setProcesandoId(venta.id);
     const res = await onEnviarPresupuestoACola(venta.id);
     if (res?.ok) {
-      mostrarAviso('ok', `Presupuesto enviado a la Cola de Pedidos del Administrador.`);
+      mostrarAviso('ok', 'Presupuesto enviado a la Cola de Pedidos del Administrador.');
       setPestana('cola');
     } else {
       mostrarAviso('error', res?.error || 'No se pudo enviar a cola');
@@ -115,23 +118,23 @@ export default function PedidosPresupuestos({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 animate-fade-in">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold text-slate-800 dark:text-slate-100">
+          <h2 className="text-2xl font-extrabold text-slate-800 dark:text-white tracking-tight">
             Cola de Pedidos, Presupuestos y Notas de Entrega
           </h2>
           <p className="text-sm text-slate-500 dark:text-slate-400">
             {esAdmin
-              ? 'Revisa y aprueba pedidos enviados por los vendedores, imprime presupuestos y emite notas de entrega'
-              : 'Consulta el estado de tus pedidos en cola, convierte presupuestos en pedidos e imprime tus documentos'}
+              ? 'Aprueba despachos en cola, imprime presupuestos y emite notas de entrega en PDF'
+              : 'Consulta tus pedidos en cola, convierte presupuestos en pedidos e imprime tus documentos'}
           </p>
         </div>
 
         <button
           type="button"
           onClick={onNuevoDocumento}
-          className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl cursor-pointer self-start sm:self-auto"
+          className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm cursor-pointer self-start sm:self-auto transition"
         >
           + Nuevo Pedido / Presupuesto
         </button>
@@ -154,7 +157,6 @@ export default function PedidosPresupuestos({
         </div>
       )}
 
-      {/* Pestañas + Buscador */}
       <div className="flex flex-col lg:flex-row gap-3 justify-between">
         <div className="flex flex-wrap gap-2">
           {[
@@ -169,11 +171,11 @@ export default function PedidosPresupuestos({
                 key={tab.id}
                 type="button"
                 onClick={() => setPestana(tab.id)}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
                   pestana === tab.id
                     ? tab.id === 'cola'
-                      ? 'bg-amber-500 text-slate-950'
-                      : 'bg-indigo-600 text-white'
+                      ? 'bg-amber-500 text-slate-950 shadow-xs'
+                      : 'bg-indigo-600 text-white shadow-xs'
                     : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
@@ -196,9 +198,8 @@ export default function PedidosPresupuestos({
         </div>
       </div>
 
-      {/* Listado de documentos */}
       {listaActual.length === 0 ? (
-        <div className="bg-white dark:bg-slate-900 p-10 rounded-xl border border-slate-200 dark:border-slate-800 text-center text-sm text-slate-400">
+        <div className="bg-white dark:bg-slate-900 p-12 rounded-2xl border border-slate-200 dark:border-slate-800 text-center text-sm text-slate-400">
           No hay documentos en esta bandeja.
         </div>
       ) : (
@@ -212,12 +213,12 @@ export default function PedidosPresupuestos({
             return (
               <div
                 key={v.id}
-                className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm p-4 sm:p-5 space-y-3"
+                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs hover:shadow-md transition p-4 sm:p-5 space-y-3"
               >
                 <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-slate-900 dark:bg-slate-700 text-white">
+                      <span className="font-mono text-xs font-extrabold px-2.5 py-0.5 rounded-lg bg-slate-900 dark:bg-slate-700 text-amber-400">
                         {v.numero_documento || `#${v.id}`}
                       </span>
                       <span className="text-xs text-slate-500">
@@ -256,7 +257,7 @@ export default function PedidosPresupuestos({
                       )}
                     </div>
 
-                    <h3 className="font-bold text-slate-800 dark:text-slate-100">
+                    <h3 className="font-bold text-slate-800 dark:text-white">
                       {v.clientes?.codigo_interno ? `[${v.clientes.codigo_interno}] ` : ''}
                       {v.clientes?.razon_social || 'Cliente General / Mostrador'}
                     </h3>
@@ -268,11 +269,11 @@ export default function PedidosPresupuestos({
                   </div>
 
                   <div className="text-left md:text-right shrink-0">
-                    <p className="text-xl font-bold text-emerald-600 dark:text-emerald-400">
+                    <p className="text-xl font-extrabold text-emerald-600 dark:text-emerald-400">
                       ${total.toFixed(2)}
                     </p>
                     {Number(v.descuento_total || 0) > 0 && (
-                      <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                      <p className="text-[11px] text-amber-600 dark:text-amber-400 font-semibold">
                         Desc. aplicado: -${Number(v.descuento_total).toFixed(2)}
                       </p>
                     )}
@@ -284,7 +285,6 @@ export default function PedidosPresupuestos({
                   </div>
                 </div>
 
-                {/* Lista de repuestos */}
                 <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
                   {(v.detalle_ventas || []).map((item) => (
                     <span
@@ -313,13 +313,11 @@ export default function PedidosPresupuestos({
                   </p>
                 )}
 
-                {/* Botones de acción */}
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                  {/* Imprimir Presupuesto o Nota de Entrega */}
                   <button
                     type="button"
                     onClick={() => imprimirDocumento({ venta: v, config })}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-lg cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl cursor-pointer transition"
                   >
                     <Printer className="w-3.5 h-3.5" />
                     {v.tipo_documento === 'presupuesto'
@@ -329,27 +327,25 @@ export default function PedidosPresupuestos({
                         : 'Imprimir Pedido'}
                   </button>
 
-                  {/* Presupuesto -> Enviar a Cola */}
                   {v.tipo_documento === 'presupuesto' && v.estado === 'borrador' && (
                     <button
                       type="button"
                       disabled={ocupado}
                       onClick={() => handlePasarACola(v)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg disabled:bg-indigo-400 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl disabled:bg-indigo-400 cursor-pointer transition"
                     >
                       <Send className="w-3.5 h-3.5" />
-                      {ocupado ? 'Enviando...' : 'Pasar a Cola de Pedidos'}
+                      {ocupado ? 'Enviando...' : 'Pasar a Cola'}
                     </button>
                   )}
 
-                  {/* Admin aprueba o rechaza pedidos en cola */}
                   {esAdmin && v.estado === 'en_cola' && (
                     <>
                       <button
                         type="button"
                         disabled={ocupado}
                         onClick={() => handleAprobar(v)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg disabled:bg-emerald-400 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl disabled:bg-emerald-400 cursor-pointer transition"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
                         {ocupado ? 'Aprobando...' : 'Aprobar y Despachar'}
@@ -362,20 +358,19 @@ export default function PedidosPresupuestos({
                           setPedidoARechazar(v);
                           setMotivoRechazo('');
                         }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-red-50 dark:bg-red-950/60 hover:bg-red-100 text-red-600 dark:text-red-400 text-xs font-semibold rounded-lg cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-red-50 dark:bg-red-950/60 hover:bg-red-100 text-red-600 dark:text-red-400 text-xs font-bold rounded-xl cursor-pointer transition"
                       >
                         <XCircle className="w-3.5 h-3.5" /> Rechazar
                       </button>
                     </>
                   )}
 
-                  {/* Admin puede eliminar presupuestos o pedidos rechazados */}
                   {esAdmin && (v.estado === 'borrador' || v.estado === 'rechazado') && (
                     <button
                       type="button"
                       disabled={ocupado}
                       onClick={() => handleBorrarBorrador(v)}
-                      className="p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-lg cursor-pointer"
+                      className="p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-xl cursor-pointer"
                       title="Eliminar registro"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -388,11 +383,10 @@ export default function PedidosPresupuestos({
         </div>
       )}
 
-      {/* Modal Rechazar Pedido */}
       {pedidoARechazar && (
         <div
           onClick={() => setPedidoARechazar(null)}
-          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <form
             onClick={(e) => e.stopPropagation()}
@@ -422,7 +416,7 @@ export default function PedidosPresupuestos({
                 placeholder="Ej: Cliente sin crédito aprobado / Sin stock físico..."
                 value={motivoRechazo}
                 onChange={(e) => setMotivoRechazo(e.target.value)}
-                className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg text-sm"
+                className="w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-sm"
               />
             </div>
             <div className="flex justify-end gap-2">

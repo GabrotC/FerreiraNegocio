@@ -18,9 +18,13 @@ import {
   ClipboardList,
   Map,
   Truck,
+  Search,
+  Menu,
+  X,
 } from 'lucide-react';
 import { supabase } from './lib/supabase';
 import Login from './components/Login';
+import BuscadorGlobal from './components/BuscadorGlobal';
 import Dashboard from './components/Dashboard';
 import ResumenVendedor from './components/ResumenVendedor';
 import PuntoVenta from './components/PuntoVenta';
@@ -54,6 +58,8 @@ export default function App() {
   const [errorPerfil, setErrorPerfil] = useState('');
   const [cargandoAuth, setCargandoAuth] = useState(true);
   const [vista, setVista] = useState('');
+  const [menuMovilAbierto, setMenuMovilAbierto] = useState(false);
+  const [buscadorAbierto, setBuscadorAbierto] = useState(false);
 
   const [config, setConfig] = useState({
     nombre_empresa: 'La Chispa Speed 7',
@@ -63,6 +69,8 @@ export default function App() {
   });
   const [metodosPago, setMetodosPago] = useState([]);
   const [marcas, setMarcas] = useState([]);
+  const [categorias, setCategorias] = useState([]);
+  const [unidades, setUnidades] = useState([]);
   const [productos, setProductos] = useState([]);
   const [clientes, setClientes] = useState([]);
   const [ventas, setVentas] = useState([]);
@@ -81,7 +89,24 @@ export default function App() {
     localStorage.setItem('fn_tema', tema);
   }, [tema]);
 
+  // Atajo global Ctrl + K / Cmd + K para abrir el buscador rápido
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setBuscadorAbierto((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const toggleTema = () => setTema((actual) => (actual === 'dark' ? 'light' : 'dark'));
+
+  const irAVista = (nuevaVista) => {
+    setVista(nuevaVista);
+    setMenuMovilAbierto(false);
+  };
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -145,6 +170,8 @@ export default function App() {
       { data: cfg },
       { data: mtd },
       { data: mrc },
+      { data: cats },
+      { data: unds },
       { data: prods },
       { data: clis },
       { data: vts },
@@ -153,6 +180,8 @@ export default function App() {
       supabase.from('configuracion_empresa').select('*').eq('id', 1).maybeSingle(),
       supabase.from('metodos_pago').select('*').order('orden', { ascending: true }),
       supabase.from('marcas').select('*').order('nombre', { ascending: true }),
+      supabase.from('categorias').select('*').order('nombre', { ascending: true }),
+      supabase.from('unidades_medida').select('*').order('nombre', { ascending: true }),
       supabase.from('productos').select('*').eq('activo', true).order('nombre', { ascending: true }),
       supabase.from('clientes').select('*').eq('activo', true).order('razon_social', { ascending: true }),
       supabase.from('ventas').select(SELECT_VENTAS).order('fecha', { ascending: false }),
@@ -170,6 +199,8 @@ export default function App() {
     if (cfg) setConfig(cfg);
     if (mtd) setMetodosPago(mtd);
     if (mrc) setMarcas(mrc);
+    if (cats) setCategorias(cats);
+    if (unds) setUnidades(unds);
     if (prods) setProductos(prods);
     if (clis) setClientes(clis);
     if (vts) setVentas(vts);
@@ -244,9 +275,11 @@ export default function App() {
     cargarDatos();
 
     const canal = supabase
-      .channel('chispa-speed-realtime-full')
+      .channel('chispa-speed-realtime-pro')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'productos' }, cargarDatos)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'marcas' }, cargarDatos)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'categorias' }, cargarDatos)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'unidades_medida' }, cargarDatos)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'clientes' }, cargarDatos)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'pagos_clientes' }, cargarDatos)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'configuracion_empresa' }, cargarDatos)
@@ -270,7 +303,7 @@ export default function App() {
     };
   }, [perfil, cargarDatos, cargarPerfil]);
 
-  // Insignias de notificación en tiempo real
+  // Insignias de notificación
   const pedidosEnColaCount = useMemo(
     () => ventas.filter((v) => v.estado === 'en_cola').length,
     [ventas]
@@ -316,10 +349,20 @@ export default function App() {
     return { ok: true, url: data.publicUrl, nombre: archivo.name };
   };
 
-  const asegurarMarcaGuardada = async (nombreMarca) => {
-    const limpia = (nombreMarca || '').trim();
-    if (!limpia) return;
-    await supabase.from('marcas').upsert([{ nombre: limpia }], { onConflict: 'nombre' });
+  const asegurarListasProducto = async ({ marca, categoria, unidad_medida }) => {
+    if (marca?.trim()) {
+      await supabase.from('marcas').upsert([{ nombre: marca.trim() }], { onConflict: 'nombre' });
+    }
+    if (categoria?.trim()) {
+      await supabase
+        .from('categorias')
+        .upsert([{ nombre: categoria.trim() }], { onConflict: 'nombre' });
+    }
+    if (unidad_medida?.trim()) {
+      await supabase
+        .from('unidades_medida')
+        .upsert([{ nombre: unidad_medida.trim() }], { onConflict: 'nombre' });
+    }
   };
 
   // Acciones de Pedidos y Presupuestos
@@ -470,7 +513,7 @@ export default function App() {
     return { ok: true };
   };
 
-  // Acciones de Control de Rutas (solo Admin)
+  // Acciones de Control de Rutas
   const crearRuta = async (datos) => {
     const { error } = await supabase.from('rutas').insert([datos]);
     if (error) return { ok: false, error: error.message };
@@ -505,7 +548,7 @@ export default function App() {
     await cargarDatos();
   };
 
-  // Acciones de Proveedores y Cuentas por Pagar (solo Admin)
+  // Acciones de Proveedores y Cuentas por Pagar
   const crearProveedor = async (datos) => {
     const { error } = await supabase.from('proveedores').insert([datos]);
     if (error) return { ok: false, error: error.message };
@@ -590,7 +633,7 @@ export default function App() {
     return { ok: true };
   };
 
-  // Acciones de Configuración, Métodos de Pago y Marcas
+  // Acciones de Configuración, Métodos, Marcas, Categorías y Unidades
   const guardarConfig = async (campos) => {
     const { error } = await supabase
       .from('configuracion_empresa')
@@ -634,7 +677,31 @@ export default function App() {
     await cargarDatos();
   };
 
-  // Acciones de Inventario
+  const crearCategoria = async (nombre) => {
+    const { error } = await supabase.from('categorias').insert([{ nombre }]);
+    if (error) return { ok: false, error: error.message };
+    await cargarDatos();
+    return { ok: true };
+  };
+
+  const eliminarCategoria = async (id) => {
+    await supabase.from('categorias').delete().eq('id', id);
+    await cargarDatos();
+  };
+
+  const crearUnidad = async (nombre) => {
+    const { error } = await supabase.from('unidades_medida').insert([{ nombre }]);
+    if (error) return { ok: false, error: error.message };
+    await cargarDatos();
+    return { ok: true };
+  };
+
+  const eliminarUnidad = async (id) => {
+    await supabase.from('unidades_medida').delete().eq('id', id);
+    await cargarDatos();
+  };
+
+  // Acciones de Inventario + Importador Masivo con Fotos
   const crearProducto = async ({
     codigo_interno,
     referencia,
@@ -645,6 +712,7 @@ export default function App() {
     ubicacion,
     vehiculos_compatibles,
     descripcion,
+    especificaciones_extra = [],
     precio,
     stockInicial,
     stock_minimo,
@@ -656,7 +724,7 @@ export default function App() {
       if (!subida.ok) return subida;
       fotoUrl = subida.url;
     }
-    await asegurarMarcaGuardada(marca);
+    await asegurarListasProducto({ marca, categoria, unidad_medida });
 
     const { data, error } = await supabase
       .from('productos')
@@ -671,6 +739,7 @@ export default function App() {
           ubicacion,
           vehiculos_compatibles,
           descripcion,
+          especificaciones_extra,
           foto_url: fotoUrl,
           precio,
           stock: 0,
@@ -694,20 +763,94 @@ export default function App() {
     return { ok: true };
   };
 
-  const importarProductosMasivo = async (lote) => {
-    const marcasUnicas = [...new Set(lote.map((i) => i.marca).filter(Boolean))];
-    if (marcasUnicas.length > 0) {
-      await supabase
-        .from('marcas')
-        .upsert(
-          marcasUnicas.map((nombre) => ({ nombre })),
-          { onConflict: 'nombre' }
-        );
+  const importarProductosMasivo = async (lote, onProgreso) => {
+    try {
+      const marcasUnicas = [...new Set(lote.map((i) => i.marca?.trim()).filter(Boolean))];
+      const catsUnicas = [...new Set(lote.map((i) => i.categoria?.trim()).filter(Boolean))];
+      const undsUnicas = [...new Set(lote.map((i) => i.unidad_medida?.trim()).filter(Boolean))];
+
+      if (marcasUnicas.length > 0) {
+        await supabase
+          .from('marcas')
+          .upsert(
+            marcasUnicas.map((nombre) => ({ nombre })),
+            { onConflict: 'nombre' }
+          );
+      }
+      if (catsUnicas.length > 0) {
+        await supabase
+          .from('categorias')
+          .upsert(
+            catsUnicas.map((nombre) => ({ nombre })),
+            { onConflict: 'nombre' }
+          );
+      }
+      if (undsUnicas.length > 0) {
+        await supabase
+          .from('unidades_medida')
+          .upsert(
+            undsUnicas.map((nombre) => ({ nombre })),
+            { onConflict: 'nombre' }
+          );
+      }
+
+      const filasInsertar = [];
+      let fotosSubidas = 0;
+
+      for (let i = 0; i < lote.length; i++) {
+        const it = lote[i];
+        let fotoUrl = it.foto_url || '';
+
+        if (it.fotoFile) {
+          if (onProgreso) {
+            onProgreso(i + 1, lote.length, `Subiendo foto de "${it.nombre}"...`);
+          }
+          const sub = await subirFotoProducto(it.fotoFile);
+          if (sub.ok && sub.url) {
+            fotoUrl = sub.url;
+            fotosSubidas += 1;
+          }
+        } else if (onProgreso && i % 5 === 0) {
+          onProgreso(i + 1, lote.length, `Preparando registros (${i + 1}/${lote.length})...`);
+        }
+
+        filasInsertar.push({
+          codigo_interno: (it.codigo_interno || '').trim().toUpperCase(),
+          referencia: (it.referencia || '').trim().toUpperCase(),
+          nombre: it.nombre.trim(),
+          marca: (it.marca || '').trim(),
+          categoria: (it.categoria || 'Partes de Carros').trim(),
+          unidad_medida: (it.unidad_medida || 'Unidad').trim(),
+          ubicacion: (it.ubicacion || '').trim(),
+          vehiculos_compatibles: (it.vehiculos_compatibles || '').trim(),
+          descripcion: (it.descripcion || '').trim(),
+          especificaciones_extra: [],
+          foto_url: fotoUrl,
+          precio: Math.max(0, Number(it.precio || 0)),
+          stock: Math.max(0, parseInt(it.stock || 0, 10) || 0),
+          stock_minimo: Math.max(0, parseInt(it.stock_minimo || 5, 10) || 5),
+        });
+      }
+
+      if (onProgreso) {
+        onProgreso(lote.length, lote.length, 'Guardando productos en la base de datos...');
+      }
+
+      // Insertar en lotes de 50 para máxima estabilidad
+      for (let i = 0; i < filasInsertar.length; i += 50) {
+        const chunk = filasInsertar.slice(i, i + 50);
+        const { error } = await supabase.from('productos').insert(chunk);
+        if (error) return { ok: false, error: error.message };
+      }
+
+      await cargarDatos();
+      return {
+        ok: true,
+        mensaje: `Se importaron ${filasInsertar.length} producto(s)${fotosSubidas > 0 ? ` con ${fotosSubidas} foto(s)` : ''}.`,
+      };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Error inesperado en la importación' };
     }
-    const { error } = await supabase.from('productos').insert(lote);
-    if (error) return { ok: false, error: error.message };
-    await cargarDatos();
-    return { ok: true };
   };
 
   const actualizarProducto = async (id, campos, archivoFoto) => {
@@ -717,7 +860,11 @@ export default function App() {
       if (!subida.ok) return subida;
       fotoUrl = subida.url;
     }
-    await asegurarMarcaGuardada(campos.marca);
+    await asegurarListasProducto({
+      marca: campos.marca,
+      categoria: campos.categoria,
+      unidad_medida: campos.unidad_medida,
+    });
 
     const { error } = await supabase
       .from('productos')
@@ -804,8 +951,11 @@ export default function App() {
 
   if (cargandoAuth) {
     return (
-      <div className="min-h-screen bg-slate-100 dark:bg-slate-950 flex items-center justify-center text-slate-700 dark:text-slate-200 text-sm">
-        Cargando La Chispa Speed 7...
+      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center gap-3 text-white">
+        <div className="w-12 h-12 rounded-2xl bg-amber-500 flex items-center justify-center animate-pulse">
+          <Zap className="w-6 h-6 text-slate-950 fill-slate-950" />
+        </div>
+        <p className="text-sm font-semibold text-slate-300">Cargando La Chispa Speed 7...</p>
       </div>
     );
   }
@@ -845,278 +995,278 @@ export default function App() {
 
   const esAdmin = perfil.rol === 'admin';
 
-  return (
-    <div className="min-h-screen bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col md:flex-row transition-colors">
-      {/* Menú Lateral */}
-      <aside className="w-full md:w-64 bg-slate-900 border-r border-slate-800 text-slate-100 flex flex-col shrink-0">
-        <div className="p-5 flex items-center gap-3 border-b border-slate-800">
-          <div className="p-2 bg-amber-500 rounded-lg">
+  const navBtn = (id) =>
+    `w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer ${
+      vista === id
+        ? 'bg-gradient-to-r from-indigo-600 to-indigo-500 text-white shadow-md shadow-indigo-600/25'
+        : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
+    }`;
+
+  const contenidoSidebar = (
+    <>
+      <div className="p-5 flex items-center justify-between border-b border-slate-800/80">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="p-2 bg-gradient-to-br from-amber-400 to-orange-500 rounded-xl shadow-md shadow-amber-500/20 shrink-0">
             <Zap className="w-5 h-5 text-slate-950 fill-slate-950" />
           </div>
           <div className="min-w-0">
-            <h1 className="font-bold text-base leading-tight truncate">
+            <h1 className="font-extrabold text-sm leading-tight truncate text-white">
               {config?.nombre_empresa || 'La Chispa Speed 7'}
             </h1>
-            <span className="inline-flex items-center gap-1 text-xs text-emerald-400">
+            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-400">
               <Wifi className="w-3 h-3" /> En vivo
             </span>
           </div>
         </div>
+        <button
+          type="button"
+          onClick={() => setMenuMovilAbierto(false)}
+          className="md:hidden p-1.5 text-slate-400 hover:text-white rounded-lg cursor-pointer"
+        >
+          <X className="w-5 h-5" />
+        </button>
+      </div>
 
-        <div className="p-4 border-b border-slate-800 bg-slate-950/40">
-          <p className="text-sm font-semibold text-white truncate">{perfil.nombre}</p>
-          <p className="text-xs text-slate-400 font-mono truncate">
-            @{perfil.usuario} {perfil.codigo_interno ? `· ${perfil.codigo_interno}` : ''}
-          </p>
-          <span className="inline-block mt-1.5 text-xs px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 uppercase font-semibold">
+      <div className="px-4 py-3.5 border-b border-slate-800/80 bg-slate-950/40">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-sm font-bold text-white truncate">{perfil.nombre}</p>
+            <p className="text-[11px] text-slate-400 font-mono truncate">
+              @{perfil.usuario} {perfil.codigo_interno ? `· ${perfil.codigo_interno}` : ''}
+            </p>
+          </div>
+          <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 uppercase font-extrabold shrink-0">
             {perfil.rol}
           </span>
         </div>
+      </div>
 
-        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-          {esAdmin ? (
-            <button
-              onClick={() => setVista('dashboard')}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition cursor-pointer ${
-                vista === 'dashboard'
-                  ? 'bg-indigo-600 text-white'
-                  : 'text-slate-300 hover:bg-slate-800'
-              }`}
-            >
-              <LayoutDashboard className="w-4 h-4" /> Panel y Gráficas
-            </button>
-          ) : (
-            <button
-              onClick={() => setVista('mis-ventas')}
-              className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition cursor-pointer ${
-                vista === 'mis-ventas'
-                  ? 'bg-indigo-600 text-white'
-                  : 'text-slate-300 hover:bg-slate-800'
-              }`}
-            >
-              <BarChart3 className="w-4 h-4" /> Vendido y Cobrado
-            </button>
-          )}
-
-          <button
-            onClick={() => setVista('pos')}
-            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition cursor-pointer ${
-              vista === 'pos' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:bg-slate-800'
-            }`}
-          >
-            <ShoppingCart className="w-4 h-4" /> Pedido / Presupuesto
-          </button>
-
-          <button
-            onClick={() => setVista('pedidos')}
-            className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg text-sm font-medium transition cursor-pointer ${
-              vista === 'pedidos'
-                ? 'bg-indigo-600 text-white'
-                : 'text-slate-300 hover:bg-slate-800'
-            }`}
-          >
+      <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
+        {esAdmin ? (
+          <button onClick={() => irAVista('dashboard')} className={navBtn('dashboard')}>
             <span className="flex items-center gap-3">
-              <ClipboardList className="w-4 h-4" /> Cola y Documentos
+              <LayoutDashboard className="w-4 h-4" /> Panel y Gráficas
             </span>
-            {pedidosEnColaCount > 0 && (
-              <span className="px-1.5 py-0.5 text-[10px] font-bold bg-amber-500 text-slate-950 rounded-full">
-                {pedidosEnColaCount}
-              </span>
-            )}
           </button>
+        ) : (
+          <button onClick={() => irAVista('mis-ventas')} className={navBtn('mis-ventas')}>
+            <span className="flex items-center gap-3">
+              <BarChart3 className="w-4 h-4" /> Vendido y Cobrado
+            </span>
+          </button>
+        )}
 
-          <button
-            onClick={() => setVista('inventario')}
-            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition cursor-pointer ${
-              vista === 'inventario'
-                ? 'bg-indigo-600 text-white'
-                : 'text-slate-300 hover:bg-slate-800'
-            }`}
-          >
+        <button onClick={() => irAVista('pos')} className={navBtn('pos')}>
+          <span className="flex items-center gap-3">
+            <ShoppingCart className="w-4 h-4" /> Pedido / Presupuesto
+          </span>
+        </button>
+
+        <button onClick={() => irAVista('pedidos')} className={navBtn('pedidos')}>
+          <span className="flex items-center gap-3">
+            <ClipboardList className="w-4 h-4" /> Cola y Documentos
+          </span>
+          {pedidosEnColaCount > 0 && (
+            <span className="px-2 py-0.5 text-[10px] font-extrabold bg-amber-500 text-slate-950 rounded-full">
+              {pedidosEnColaCount}
+            </span>
+          )}
+        </button>
+
+        <button onClick={() => irAVista('inventario')} className={navBtn('inventario')}>
+          <span className="flex items-center gap-3">
             <Package className="w-4 h-4" />
             {esAdmin ? 'Inventario y Catálogo' : 'Catálogo e Inventario'}
-          </button>
+          </span>
+        </button>
 
-          <button
-            onClick={() => setVista('clientes')}
-            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition cursor-pointer ${
-              vista === 'clientes'
-                ? 'bg-indigo-600 text-white'
-                : 'text-slate-300 hover:bg-slate-800'
-            }`}
-          >
-            <Building2 className="w-4 h-4" /> Clientes ({clientes.length})
-          </button>
+        <button onClick={() => irAVista('clientes')} className={navBtn('clientes')}>
+          <span className="flex items-center gap-3">
+            <Building2 className="w-4 h-4" /> Clientes
+          </span>
+          <span className="text-[11px] opacity-70">{clientes.length}</span>
+        </button>
 
-          <button
-            onClick={() => setVista('cobranzas')}
-            className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg text-sm font-medium transition cursor-pointer ${
-              vista === 'cobranzas'
-                ? 'bg-indigo-600 text-white'
-                : 'text-slate-300 hover:bg-slate-800'
-            }`}
-          >
-            <span className="flex items-center gap-3">
-              <Wallet className="w-4 h-4" /> Cuentas por Cobrar
+        <button onClick={() => irAVista('cobranzas')} className={navBtn('cobranzas')}>
+          <span className="flex items-center gap-3">
+            <Wallet className="w-4 h-4" /> Cuentas por Cobrar
+          </span>
+          {cuentasVencidasCount > 0 && (
+            <span className="px-2 py-0.5 text-[10px] font-extrabold bg-red-500 text-white rounded-full">
+              {cuentasVencidasCount}
             </span>
-            {cuentasVencidasCount > 0 && (
-              <span className="px-1.5 py-0.5 text-[10px] font-bold bg-red-500 text-white rounded-full">
-                {cuentasVencidasCount}
-              </span>
-            )}
-          </button>
+          )}
+        </button>
 
-          {esAdmin && (
-            <>
-              <div className="pt-2 pb-1 px-3 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                Administración
-              </div>
+        {esAdmin && (
+          <>
+            <div className="pt-3 pb-1 px-3 text-[10px] font-bold uppercase tracking-widest text-slate-500">
+              Administración
+            </div>
 
-              <button
-                onClick={() => setVista('rutas')}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition cursor-pointer ${
-                  vista === 'rutas'
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-slate-300 hover:bg-slate-800'
-                }`}
-              >
+            <button onClick={() => irAVista('rutas')} className={navBtn('rutas')}>
+              <span className="flex items-center gap-3">
                  Control de Rutas
-              </button>
+              </span>
+            </button>
 
-              <button
-                onClick={() => setVista('proveedores')}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition cursor-pointer ${
-                  vista === 'proveedores'
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-slate-300 hover:bg-slate-800'
-                }`}
-              >
+            <button onClick={() => irAVista('proveedores')} className={navBtn('proveedores')}>
+              <span className="flex items-center gap-3">
                 <Truck className="w-4 h-4" /> Proveedores y Pagos
-              </button>
+              </span>
+            </button>
 
-              <button
-                onClick={() => setVista('usuarios')}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition cursor-pointer ${
-                  vista === 'usuarios'
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-slate-300 hover:bg-slate-800'
-                }`}
-              >
+            <button onClick={() => irAVista('usuarios')} className={navBtn('usuarios')}>
+              <span className="flex items-center gap-3">
                 <Users className="w-4 h-4" /> Vendedores y Claves
-              </button>
+              </span>
+            </button>
 
-              <button
-                onClick={() => setVista('configuracion')}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition cursor-pointer ${
-                  vista === 'configuracion'
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-slate-300 hover:bg-slate-800'
-                }`}
-              >
+            <button onClick={() => irAVista('configuracion')} className={navBtn('configuracion')}>
+              <span className="flex items-center gap-3">
                 <Settings className="w-4 h-4" /> Tasas y Pagos
-              </button>
+              </span>
+            </button>
+          </>
+        )}
+      </nav>
+
+      <div className="p-3.5 border-t border-slate-800/80 space-y-2">
+        <button
+          onClick={toggleTema}
+          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-slate-200 bg-slate-800/80 hover:bg-slate-700 rounded-xl transition cursor-pointer"
+        >
+          {tema === 'dark' ? (
+            <>
+              <Sun className="w-4 h-4 text-amber-400" /> Modo Claro
+            </>
+          ) : (
+            <>
+              <Moon className="w-4 h-4 text-indigo-400" /> Modo Oscuro
             </>
           )}
-        </nav>
+        </button>
 
-        <div className="p-4 border-t border-slate-800 space-y-2">
-          <button
-            onClick={toggleTema}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-200 bg-slate-800 hover:bg-slate-700 rounded-lg transition cursor-pointer"
-          >
-            {tema === 'dark' ? (
-              <>
-                <Sun className="w-4 h-4 text-amber-400" /> Modo Claro
-              </>
-            ) : (
-              <>
-                <Moon className="w-4 h-4 text-indigo-400" /> Modo Oscuro
-              </>
-            )}
-          </button>
+        <button
+          onClick={cerrarSesion}
+          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-rose-300 hover:text-white hover:bg-rose-600/20 rounded-xl transition cursor-pointer"
+        >
+          <LogOut className="w-4 h-4" /> Cerrar sesión
+        </button>
+      </div>
+    </>
+  );
 
-          <button
-            onClick={cerrarSesion}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-rose-300 hover:text-white hover:bg-rose-600/20 rounded-lg transition cursor-pointer"
-          >
-            <LogOut className="w-4 h-4" /> Cerrar sesión
-          </button>
-        </div>
+  return (
+    <div className="min-h-screen bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex transition-colors">
+      {/* Sidebar escritorio */}
+      <aside className="hidden md:flex w-64 bg-slate-900 border-r border-slate-800 text-slate-100 flex-col shrink-0 sticky top-0 h-screen">
+        {contenidoSidebar}
       </aside>
 
-      {/* Contenido Principal + Barra Superior de Tasas y Botones Rápidos */}
+      {/* Drawer móvil */}
+      {menuMovilAbierto && (
+        <div
+          onClick={() => setMenuMovilAbierto(false)}
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs md:hidden flex"
+        >
+          <aside
+            onClick={(e) => e.stopPropagation()}
+            className="w-72 max-w-[85vw] bg-slate-900 text-slate-100 flex flex-col h-full shadow-2xl"
+          >
+            {contenidoSidebar}
+          </aside>
+        </div>
+      )}
+
+      {/* Área Principal */}
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-semibold border border-emerald-200 dark:border-emerald-900">
-              BCV: Bs {Number(config?.tasa_bcv || 1).toFixed(2)}
-            </span>
-            <span className="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 font-semibold border border-amber-200 dark:border-amber-900">
-              Binance: Bs {Number(config?.tasa_binance || 1).toFixed(2)}
-              {Number(config?.descuento_binance_pct || 0) > 0 &&
-                ` (-${Number(config.descuento_binance_pct)}%)`}
-            </span>
+        {/* Barra Superior Glass */}
+        <header className="sticky top-0 z-30 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 md:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => setMenuMovilAbierto(true)}
+              className="md:hidden p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+
+            {/* Botón Buscador Global Ctrl+K */}
+            <button
+              type="button"
+              onClick={() => setBuscadorAbierto(true)}
+              className="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-300 text-xs font-medium border border-slate-200 dark:border-slate-700 transition cursor-pointer"
+            >
+              <Search className="w-3.5 h-3.5 text-indigo-500" />
+              <span className="hidden sm:inline">Buscar repuesto, cliente o factura...</span>
+              <span className="sm:hidden">Buscar...</span>
+              <kbd className="hidden lg:inline-block px-1.5 py-0.5 text-[10px] font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded">
+                Ctrl+K
+              </kbd>
+            </button>
+
+            {/* Tasas en vivo */}
+            <div className="flex items-center gap-1.5 text-xs">
+              <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-bold border border-emerald-200 dark:border-emerald-900">
+                BCV: Bs {Number(config?.tasa_bcv || 1).toFixed(2)}
+              </span>
+              <span className="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 font-bold border border-amber-200 dark:border-amber-900">
+                Binance: Bs {Number(config?.tasa_binance || 1).toFixed(2)}
+                {Number(config?.descuento_binance_pct || 0) > 0 &&
+                  ` (-${Number(config.descuento_binance_pct)}%)`}
+              </span>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          {/* Botones Rápidos */}
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
-              onClick={() => setVista('pos')}
-              className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+              onClick={() => irAVista('pos')}
+              className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs cursor-pointer transition"
             >
-              + Pedido / Presup.
+              + Pedido
             </button>
             <button
-              onClick={() => setVista('pedidos')}
-              className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-800 dark:text-amber-300 text-xs font-semibold cursor-pointer"
+              onClick={() => irAVista('pedidos')}
+              className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-800 dark:text-amber-300 text-xs font-bold cursor-pointer transition"
             >
               Cola ({pedidosEnColaCount})
             </button>
             <button
-              onClick={() => setVista('clientes')}
-              className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+              onClick={() => irAVista('clientes')}
+              className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer transition"
             >
               + Cliente
             </button>
             <button
-              onClick={() => setVista('cobranzas')}
-              className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-800 dark:text-emerald-300 text-xs font-semibold cursor-pointer"
+              onClick={() => irAVista('cobranzas')}
+              className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-300 text-xs font-bold cursor-pointer transition"
             >
               Cobranzas
             </button>
             <button
-              onClick={() => setVista('inventario')}
-              className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
+              onClick={() => irAVista('inventario')}
+              className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer transition"
             >
               Catálogo
             </button>
-            {esAdmin && (
-              <>
-                <button
-                  onClick={() => setVista('rutas')}
-                  className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
-                >
-                  Rutas
-                </button>
-                <button
-                  onClick={() => setVista('proveedores')}
-                  className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer"
-                >
-                  Proveedores
-                </button>
-              </>
-            )}
           </div>
         </header>
 
-        <main className="flex-1 p-5 md:p-8 overflow-y-auto">
+        <main className="flex-1 p-4 md:p-8 overflow-y-auto">
           {vista === 'dashboard' && esAdmin && (
             <Dashboard
               ventas={ventas}
               productos={productos}
               usuarios={usuarios}
+              comprasProveedores={comprasProveedores}
               config={config}
               onEliminarVenta={eliminarVenta}
-              onIrACola={() => setVista('pedidos')}
+              onIrACola={() => irAVista('pedidos')}
+              onIrACobranzas={() => irAVista('cobranzas')}
+              onIrAInventario={() => irAVista('inventario')}
+              onIrAPos={() => irAVista('pos')}
               tema={tema}
             />
           )}
@@ -1140,7 +1290,7 @@ export default function App() {
               config={config}
               usuarioActual={perfil}
               onCrearPedidoOPresupuesto={crearPedidoOPresupuesto}
-              onIrAPedidos={() => setVista('pedidos')}
+              onIrAPedidos={() => irAVista('pedidos')}
             />
           )}
 
@@ -1153,7 +1303,7 @@ export default function App() {
               onRechazarPedido={rechazarPedido}
               onEnviarPresupuestoACola={enviarPresupuestoACola}
               onEliminarVenta={eliminarVenta}
-              onNuevoDocumento={() => setVista('pos')}
+              onNuevoDocumento={() => irAVista('pos')}
             />
           )}
 
@@ -1163,6 +1313,8 @@ export default function App() {
               productos={productos}
               movimientos={movimientos}
               marcas={marcas}
+              categorias={categorias}
+              unidades={unidades}
               config={config}
               onCrearProducto={crearProducto}
               onImportarProductosMasivo={importarProductosMasivo}
@@ -1172,6 +1324,10 @@ export default function App() {
               onEliminarMovimiento={eliminarMovimiento}
               onCrearMarca={crearMarca}
               onEliminarMarca={eliminarMarca}
+              onCrearCategoria={crearCategoria}
+              onEliminarCategoria={eliminarCategoria}
+              onCrearUnidad={crearUnidad}
+              onEliminarUnidad={eliminarUnidad}
             />
           )}
 
@@ -1184,7 +1340,7 @@ export default function App() {
               onActualizarCliente={actualizarCliente}
               onEliminarCliente={eliminarCliente}
               onImportarClientesMasivo={importarClientesMasivo}
-              onIrACobranzas={() => setVista('cobranzas')}
+              onIrACobranzas={() => irAVista('cobranzas')}
             />
           )}
 
@@ -1253,6 +1409,17 @@ export default function App() {
           )}
         </main>
       </div>
+
+      {/* Buscador Global Ctrl+K */}
+      <BuscadorGlobal
+        abierto={buscadorAbierto}
+        onCerrar={() => setBuscadorAbierto(false)}
+        esAdmin={esAdmin}
+        productos={productos}
+        clientes={clientes}
+        ventas={ventas}
+        onNavegar={irAVista}
+      />
     </div>
   );
 }

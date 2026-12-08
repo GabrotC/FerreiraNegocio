@@ -13,8 +13,8 @@ export default function CuentasPorCobrar({
   metodosPago,
   onRegistrarAbono,
 }) {
-  const [subvista, setSubvista] = useState('cuentas'); // cuentas | clientes | haber
-  const [filtroEstado, setFiltroEstado] = useState('pendientes'); // pendientes | vencidas | pagadas | todas
+  const [subvista, setSubvista] = useState('cuentas');
+  const [filtroEstado, setFiltroEstado] = useState('pendientes');
   const [busqueda, setBusqueda] = useState('');
 
   const [ventaACobrar, setVentaACobrar] = useState(null);
@@ -37,7 +37,6 @@ export default function CuentasPorCobrar({
       : ['Pago Móvil', 'Punto de Venta', 'Efectivo ($)', 'Zelle', 'Transferencia', 'Binance'];
   }, [metodosPago]);
 
-  // Enriquecer ventas aprobadas con Debe, Haber, Saldo, Días sin pagar y Mora
   const cuentasEnriquecidas = useMemo(() => {
     const ahora = Date.now();
     return (ventas || [])
@@ -48,17 +47,15 @@ export default function CuentasPorCobrar({
         const saldo = Math.max(0, Number((debe - haber).toFixed(2)));
 
         const fechaBase = new Date(v.fecha_aprobacion || v.fecha).getTime();
-        const diasSinPagar = saldo > 0.01 ? Math.max(0, Math.floor((ahora - fechaBase) / 86400000)) : 0;
+        const diasSinPagar =
+          saldo > 0.01 ? Math.max(0, Math.floor((ahora - fechaBase) / 86400000)) : 0;
 
         let diasMora = 0;
         let diasRestantes = null;
         if (v.fecha_vencimiento && saldo > 0.01) {
           const diff = Math.floor((ahora - new Date(v.fecha_vencimiento).getTime()) / 86400000);
-          if (diff > 0) {
-            diasMora = diff;
-          } else {
-            diasRestantes = Math.abs(diff);
-          }
+          if (diff > 0) diasMora = diff;
+          else diasRestantes = Math.abs(diff);
         }
 
         const vencida = saldo > 0.01 && diasMora > 0;
@@ -75,7 +72,6 @@ export default function CuentasPorCobrar({
       });
   }, [ventas]);
 
-  // Resumen global Debe / Haber / Saldo
   const totales = useMemo(() => {
     const debe = cuentasEnriquecidas.reduce((a, c) => a + c.debe, 0);
     const haber = cuentasEnriquecidas.reduce((a, c) => a + c.haber, 0);
@@ -85,7 +81,6 @@ export default function CuentasPorCobrar({
     return { debe, haber, saldo, cantVencidas: vencidas.length, montoVencido };
   }, [cuentasEnriquecidas]);
 
-  // Resumen Debe/Haber agrupado por Cliente (para saber quién ya no tiene crédito)
   const resumenPorCliente = useMemo(() => {
     const mapa = {};
     (clientes || []).forEach((c) => {
@@ -138,7 +133,9 @@ export default function CuentasPorCobrar({
       .map((item) => {
         const limite = Number(item.cliente?.limite_credito || 0);
         const sinCredito =
-          item.vencidas > 0 || (limite > 0 && item.saldo >= limite) || (limite === 0 && item.saldo > 0);
+          item.vencidas > 0 ||
+          (limite > 0 && item.saldo >= limite) ||
+          (limite === 0 && item.saldo > 0);
         const motivoBloqueo =
           item.vencidas > 0
             ? `Mora vencida (${item.maxDiasMora}d)`
@@ -156,7 +153,6 @@ export default function CuentasPorCobrar({
   const clientesSinCredito = resumenPorCliente.filter((c) => c.sinCredito && c.saldo > 0.01);
 
   const q = busqueda.trim().toLowerCase();
-
   const cuentasFiltradas = useMemo(() => {
     return cuentasEnriquecidas.filter((c) => {
       if (filtroEstado === 'pendientes' && c.saldo <= 0.01) return false;
@@ -234,13 +230,13 @@ export default function CuentasPorCobrar({
   };
 
   const inputBase =
-    'w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500';
+    'w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500';
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 animate-fade-in">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold text-slate-800 dark:text-slate-100">
+          <h2 className="text-2xl font-extrabold text-slate-800 dark:text-white tracking-tight">
             Cuentas por Cobrar (Debe y Haber)
           </h2>
           <p className="text-sm text-slate-500 dark:text-slate-400">
@@ -254,15 +250,14 @@ export default function CuentasPorCobrar({
           type="button"
           onClick={exportarExcelCxC}
           disabled={cuentasFiltradas.length === 0}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 text-white text-xs font-semibold rounded-xl hover:bg-emerald-700 disabled:bg-slate-400 cursor-pointer self-start lg:self-auto"
+          className="inline-flex items-center gap-1.5 px-4 py-2 bg-emerald-600 text-white text-xs font-bold rounded-xl hover:bg-emerald-700 disabled:bg-slate-400 cursor-pointer self-start lg:self-auto shadow-xs"
         >
           <Download className="w-4 h-4" /> Exportar Reporte Excel
         </button>
       </div>
 
-      {/* Alertas de morosidad y clientes sin crédito */}
       {(totales.cantVencidas > 0 || clientesSinCredito.length > 0) && (
-        <div className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-xl p-4 space-y-2">
+        <div className="bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-2xl p-4 space-y-2">
           <div className="flex items-center gap-2 text-red-700 dark:text-red-300 font-bold text-sm">
             <AlertTriangle className="w-5 h-5 shrink-0" />
             <span>
@@ -305,59 +300,57 @@ export default function CuentasPorCobrar({
         </div>
       )}
 
-      {/* Tarjetas Debe / Haber / Saldo / Vencido */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-slate-500 dark:text-slate-400">
-              Total Debe (Facturado)
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Total Debe
             </span>
             <ArrowUpRight className="w-5 h-5 text-indigo-500" />
           </div>
-          <p className="text-2xl font-bold text-slate-800 dark:text-white mt-2">
+          <p className="text-2xl font-extrabold text-slate-800 dark:text-white mt-2">
             ${totales.debe.toFixed(2)}
           </p>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-slate-500 dark:text-slate-400">
-              Total Haber (Ya Cobrado)
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Total Haber (Cobrado)
             </span>
             <ArrowDownRight className="w-5 h-5 text-emerald-500" />
           </div>
-          <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-2">
+          <p className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-2">
             ${totales.haber.toFixed(2)}
           </p>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-slate-500 dark:text-slate-400">
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
               Saldo por Cobrar
             </span>
             <Wallet className="w-5 h-5 text-amber-500" />
           </div>
-          <p className="text-2xl font-bold text-amber-600 dark:text-amber-400 mt-2">
+          <p className="text-2xl font-extrabold text-amber-600 dark:text-amber-400 mt-2">
             ${totales.saldo.toFixed(2)}
           </p>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm">
+        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-slate-500 dark:text-slate-400">
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
               Cartera Vencida
             </span>
             <AlertTriangle className="w-5 h-5 text-red-500" />
           </div>
-          <p className="text-2xl font-bold text-red-600 dark:text-red-400 mt-2">
+          <p className="text-2xl font-extrabold text-red-600 dark:text-red-400 mt-2">
             ${totales.montoVencido.toFixed(2)}{' '}
             <span className="text-xs font-normal">({totales.cantVencidas})</span>
           </p>
         </div>
       </div>
 
-      {/* Pestañas de vista */}
       <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
         {[
           { id: 'cuentas', label: 'Documentos (Debe / Haber)', icon: Receipt },
@@ -369,9 +362,9 @@ export default function CuentasPorCobrar({
             <button
               key={tab.id}
               onClick={() => setSubvista(tab.id)}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
                 subvista === tab.id
-                  ? 'bg-indigo-600 text-white'
+                  ? 'bg-indigo-600 text-white shadow-xs'
                   : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
               }`}
             >
@@ -382,7 +375,6 @@ export default function CuentasPorCobrar({
         })}
       </div>
 
-      {/* SUBVISTA 1: DOCUMENTOS (DEBE / HABER) */}
       {subvista === 'cuentas' && (
         <div className="space-y-4">
           <div className="flex flex-col md:flex-row gap-3 justify-between">
@@ -407,7 +399,7 @@ export default function CuentasPorCobrar({
                 <button
                   key={f.id}
                   onClick={() => setFiltroEstado(f.id)}
-                  className={`px-3 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                  className={`px-3 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
                     filtroEstado === f.id
                       ? 'bg-slate-800 dark:bg-amber-500 text-white dark:text-slate-950'
                       : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800'
@@ -419,7 +411,7 @@ export default function CuentasPorCobrar({
             </div>
           </div>
 
-          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 uppercase text-xs">
@@ -501,9 +493,7 @@ export default function CuentasPorCobrar({
                         <td className="px-4 py-3 text-right font-bold whitespace-nowrap">
                           <span
                             className={
-                              c.saldo > 0.01
-                                ? 'text-rose-600 dark:text-rose-400'
-                                : 'text-slate-400'
+                              c.saldo > 0.01 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-400'
                             }
                           >
                             ${c.saldo.toFixed(2)}
@@ -515,7 +505,7 @@ export default function CuentasPorCobrar({
                             <button
                               type="button"
                               onClick={() => abrirModalCobro(c)}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                              className="inline-flex items-center gap-1 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl cursor-pointer transition"
                             >
                               <PlusCircle className="w-3.5 h-3.5" /> Abonar
                             </button>
@@ -533,9 +523,8 @@ export default function CuentasPorCobrar({
         </div>
       )}
 
-      {/* SUBVISTA 2: ESTADO DE CUENTA POR CLIENTE */}
       {subvista === 'clientes' && (
-        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 uppercase text-xs">
@@ -609,9 +598,8 @@ export default function CuentasPorCobrar({
         </div>
       )}
 
-      {/* SUBVISTA 3: HISTORIAL DEL HABER (PAGOS RECIBIDOS) */}
       {subvista === 'haber' && (
-        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 uppercase text-xs">
@@ -668,11 +656,10 @@ export default function CuentasPorCobrar({
         </div>
       )}
 
-      {/* Modal Registrar Abono / Cobro */}
       {ventaACobrar && (
         <div
           onClick={() => !guardando && setVentaACobrar(null)}
-          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <form
             onClick={(e) => e.stopPropagation()}
@@ -790,7 +777,7 @@ export default function CuentasPorCobrar({
               <button
                 type="submit"
                 disabled={guardando}
-                className="px-4 py-2 text-sm font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 rounded-xl cursor-pointer"
+                className="px-4 py-2 text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 rounded-xl cursor-pointer"
               >
                 {guardando ? 'Registrando...' : 'Confirmar Cobro'}
               </button>

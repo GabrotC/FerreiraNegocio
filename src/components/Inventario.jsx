@@ -3,17 +3,22 @@ import * as XLSX from 'xlsx';
 import {
   Plus, ArrowDownToLine, ArrowUpFromLine, PackagePlus, Pencil, Trash2, Check, X,
   Search, AlertCircle, CheckCircle2, Upload, Image as ImageIcon, FileSpreadsheet,
-  Printer, Download, Car, Tag, Eye, MapPin,
+  Printer, Download, Car, Tag, Eye, MapPin, LayoutGrid, List, Sparkles,
+  Layers, Ruler, Sliders, Package, DollarSign, AlertTriangle,
 } from 'lucide-react';
+import ImportadorCatalogo from './ImportadorCatalogo';
 
-const CATEGORIAS_FIJAS = [
+const CATEGORIAS_DEFAULT = [
+  'Partes de Carros',
+  'Partes de Motos',
   'Partes Mecánicas',
   'Partes Eléctricas',
   'Productos Químicos',
-  'Partes de Motos',
+  'Frenos y Suspensión',
+  'Filtros y Lubricantes',
 ];
 
-const UNIDADES_MEDIDA = [
+const UNIDADES_DEFAULT = [
   'Unidad',
   'Pieza',
   'Juego / Kit',
@@ -30,18 +35,24 @@ const UNIDADES_MEDIDA = [
   'Spray',
 ];
 
-const normalizarClave = (str) =>
-  String(str || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .trim();
+const SUGERENCIAS_SPECS = [
+  'Voltaje',
+  'Medida',
+  'Rosca',
+  'Viscosidad',
+  'Contenido',
+  'Material',
+  'Lado / Posición',
+  'Garantía',
+];
 
 export default function Inventario({
   esAdmin,
-  productos,
-  movimientos,
-  marcas,
+  productos = [],
+  movimientos = [],
+  marcas = [],
+  categorias = [],
+  unidades = [],
   config,
   onCrearProducto,
   onImportarProductosMasivo,
@@ -51,22 +62,34 @@ export default function Inventario({
   onEliminarMovimiento,
   onCrearMarca,
   onEliminarMarca,
+  onCrearCategoria,
+  onEliminarCategoria,
+  onCrearUnidad,
+  onEliminarUnidad,
 }) {
+  const [modoVista, setModoVista] = useState('tarjetas'); // tarjetas | tabla
   const [busqueda, setBusqueda] = useState('');
   const [filtroStock, setFiltroStock] = useState('todos');
   const [filtroCategoria, setFiltroCategoria] = useState('todas');
   const [filtroMarca, setFiltroMarca] = useState('todas');
   const [ordenarPor, setOrdenarPor] = useState('nombre');
 
-  const [mostrarGestorMarcas, setMostrarGestorMarcas] = useState(false);
-  const [nuevaMarcaTexto, setNuevaMarcaTexto] = useState('');
+  const [mostrarFormulario, setMostrarFormulario] = useState(false);
+  const [mostrarImportador, setMostrarImportador] = useState(false);
+  const [mostrarGestorListas, setMostrarGestorListas] = useState(false);
+  const [pestanaGestor, setPestanaGestor] = useState('categorias'); // categorias | marcas | unidades
+  const [nuevoItemLista, setNuevoItemLista] = useState('');
+
+  // Creaciones rápidas inline con el botón "+" junto a cada desplegable
+  const [agregandoRapido, setAgregandoRapido] = useState(null); // 'categoria' | 'marca' | 'unidad' | null
+  const [textoRapido, setTextoRapido] = useState('');
 
   const [nuevo, setNuevo] = useState({
     codigo_interno: '',
     referencia: '',
     nombre: '',
     marca: '',
-    categoria: 'Partes Mecánicas',
+    categoria: 'Partes de Carros',
     unidad_medida: 'Unidad',
     ubicacion: '',
     vehiculos_compatibles: '',
@@ -74,11 +97,11 @@ export default function Inventario({
     precio: '',
     stock: '',
     stock_minimo: '5',
+    especificaciones_extra: [],
   });
   const [archivoFoto, setArchivoFoto] = useState(null);
   const [previewFoto, setPreviewFoto] = useState('');
   const inputFotoRef = useRef(null);
-  const inputExcelRef = useRef(null);
 
   const [entradaProd, setEntradaProd] = useState(null);
   const [cantEntrada, setCantEntrada] = useState('');
@@ -101,18 +124,48 @@ export default function Inventario({
     setTimeout(() => setAviso({ tipo: '', texto: '' }), 5000);
   };
 
-  const marcasGuardadas = useMemo(() => {
-    const nombres = new Set((marcas || []).map((m) => m.nombre.trim()).filter(Boolean));
+  // Listas combinadas dinámicas (BD + productos existentes + defaults)
+  const categoriasLista = useMemo(() => {
+    const set = new Set(
+      (categorias || []).length > 0
+        ? categorias.map((c) => c.nombre.trim()).filter(Boolean)
+        : CATEGORIAS_DEFAULT
+    );
     productos.forEach((p) => {
-      if (p.marca?.trim()) nombres.add(p.marca.trim());
+      if (p.categoria?.trim()) set.add(p.categoria.trim());
     });
-    return [...nombres].sort((a, b) => a.localeCompare(b));
+    return [...set].sort((a, b) => a.localeCompare(b));
+  }, [categorias, productos]);
+
+  const marcasLista = useMemo(() => {
+    const set = new Set((marcas || []).map((m) => m.nombre.trim()).filter(Boolean));
+    productos.forEach((p) => {
+      if (p.marca?.trim()) set.add(p.marca.trim());
+    });
+    return [...set].sort((a, b) => a.localeCompare(b));
   }, [marcas, productos]);
+
+  const unidadesLista = useMemo(() => {
+    const set = new Set(
+      (unidades || []).length > 0
+        ? unidades.map((u) => u.nombre.trim()).filter(Boolean)
+        : UNIDADES_DEFAULT
+    );
+    productos.forEach((p) => {
+      if (p.unidad_medida?.trim()) set.add(p.unidad_medida.trim());
+    });
+    return [...set];
+  }, [unidades, productos]);
 
   const texto = busqueda.trim().toLowerCase();
 
   const productosFiltrados = useMemo(() => {
     const lista = productos.filter((p) => {
+      const specsTxt = (Array.isArray(p.especificaciones_extra) ? p.especificaciones_extra : [])
+        .map((s) => `${s.clave || ''} ${s.valor || ''}`)
+        .join(' ')
+        .toLowerCase();
+
       const coincideTexto =
         !texto ||
         p.nombre.toLowerCase().includes(texto) ||
@@ -122,7 +175,8 @@ export default function Inventario({
         (p.categoria || '').toLowerCase().includes(texto) ||
         (p.vehiculos_compatibles || '').toLowerCase().includes(texto) ||
         (p.ubicacion || '').toLowerCase().includes(texto) ||
-        (p.descripcion || '').toLowerCase().includes(texto);
+        (p.descripcion || '').toLowerCase().includes(texto) ||
+        specsTxt.includes(texto);
 
       if (!coincideTexto) return false;
       if (filtroCategoria !== 'todas' && (p.categoria || '') !== filtroCategoria) return false;
@@ -134,9 +188,7 @@ export default function Inventario({
     });
 
     return [...lista].sort((a, b) => {
-      if (ordenarPor === 'codigo') {
-        return (a.codigo_interno || '').localeCompare(b.codigo_interno || '');
-      }
+      if (ordenarPor === 'codigo') return (a.codigo_interno || '').localeCompare(b.codigo_interno || '');
       if (ordenarPor === 'marca') return (a.marca || '').localeCompare(b.marca || '');
       if (ordenarPor === 'stock_asc') return a.stock - b.stock;
       if (ordenarPor === 'stock_desc') return b.stock - a.stock;
@@ -145,6 +197,96 @@ export default function Inventario({
       return a.nombre.localeCompare(b.nombre);
     });
   }, [productos, texto, filtroCategoria, filtroMarca, filtroStock, ordenarPor]);
+
+  // Métricas rápidas del inventario
+  const totalDisponibles = productos.filter((p) => p.stock > p.stock_minimo).length;
+  const totalBajos = productos.filter((p) => p.stock > 0 && p.stock <= p.stock_minimo).length;
+  const totalAgotados = productos.filter((p) => p.stock === 0).length;
+  const valorInventario = productos.reduce((acc, p) => acc + Number(p.precio || 0) * Number(p.stock || 0), 0);
+
+  // Añadir opción rápida (categoría / marca / unidad) con el botón "+" inline
+  const guardarRapido = async (destinoForm = 'nuevo') => {
+    const val = textoRapido.trim();
+    if (!val || !agregandoRapido) return;
+
+    let res = { ok: true };
+    if (agregandoRapido === 'categoria' && onCrearCategoria) {
+      res = await onCrearCategoria(val);
+    } else if (agregandoRapido === 'marca' && onCrearMarca) {
+      res = await onCrearMarca(val);
+    } else if (agregandoRapido === 'unidad' && onCrearUnidad) {
+      res = await onCrearUnidad(val);
+    }
+
+    if (res?.ok !== false) {
+      const campo =
+        agregandoRapido === 'categoria'
+          ? 'categoria'
+          : agregandoRapido === 'marca'
+            ? 'marca'
+            : 'unidad_medida';
+      if (destinoForm === 'editando') {
+        setEditando((prev) => (prev ? { ...prev, [campo]: val } : prev));
+      } else {
+        setNuevo((prev) => ({ ...prev, [campo]: val }));
+      }
+      mostrarAviso('ok', `"${val}" añadido y seleccionado.`);
+      setAgregandoRapido(null);
+      setTextoRapido('');
+    } else {
+      mostrarAviso('error', res?.error || 'No se pudo guardar (puede que ya exista)');
+    }
+  };
+
+  // Añadir desde el Gestor de Listas
+  const handleAgregarEnGestor = async (e) => {
+    e.preventDefault();
+    const val = nuevoItemLista.trim();
+    if (!val) return;
+    let res = { ok: false, error: 'Función no disponible aún' };
+    if (pestanaGestor === 'categorias' && onCrearCategoria) res = await onCrearCategoria(val);
+    if (pestanaGestor === 'marcas' && onCrearMarca) res = await onCrearMarca(val);
+    if (pestanaGestor === 'unidades' && onCrearUnidad) res = await onCrearUnidad(val);
+
+    if (res?.ok) {
+      setNuevoItemLista('');
+      mostrarAviso('ok', `"${val}" guardado.`);
+    } else {
+      mostrarAviso('error', res?.error || 'No se pudo añadir');
+    }
+  };
+
+  // Especificaciones extra dinámicas (para Nuevo o Editando)
+  const addSpec = (esEdicion, clavePre = '') => {
+    const updater = (prev) => ({
+      ...prev,
+      especificaciones_extra: [
+        ...(Array.isArray(prev.especificaciones_extra) ? prev.especificaciones_extra : []),
+        { clave: clavePre, valor: '' },
+      ],
+    });
+    if (esEdicion) setEditando(updater);
+    else setNuevo(updater);
+  };
+
+  const updateSpec = (esEdicion, idx, field, value) => {
+    const updater = (prev) => {
+      const arr = [...(Array.isArray(prev.especificaciones_extra) ? prev.especificaciones_extra : [])];
+      arr[idx] = { ...arr[idx], [field]: value };
+      return { ...prev, especificaciones_extra: arr };
+    };
+    if (esEdicion) setEditando(updater);
+    else setNuevo(updater);
+  };
+
+  const removeSpec = (esEdicion, idx) => {
+    const updater = (prev) => ({
+      ...prev,
+      especificaciones_extra: (prev.especificaciones_extra || []).filter((_, i) => i !== idx),
+    });
+    if (esEdicion) setEditando(updater);
+    else setNuevo(updater);
+  };
 
   const handleSeleccionarFoto = (e, modoEdicion = false) => {
     const file = e.target.files?.[0];
@@ -163,23 +305,14 @@ export default function Inventario({
     }
   };
 
-  const handleAgregarMarcaRapida = async (e) => {
-    e.preventDefault();
-    if (!nuevaMarcaTexto.trim()) return;
-    const res = await onCrearMarca(nuevaMarcaTexto.trim());
-    if (res?.ok) {
-      setNuevo((prev) => ({ ...prev, marca: nuevaMarcaTexto.trim() }));
-      setNuevaMarcaTexto('');
-      mostrarAviso('ok', 'Marca guardada para selección rápida.');
-    } else {
-      mostrarAviso('error', res?.error || 'Esa marca ya existe o no se pudo guardar');
-    }
-  };
-
   const handleCrear = async (e) => {
     e.preventDefault();
     if (!nuevo.nombre.trim() || !nuevo.precio || guardando) return;
     setGuardando(true);
+
+    const specsLimpias = (nuevo.especificaciones_extra || [])
+      .map((s) => ({ clave: (s.clave || '').trim(), valor: (s.valor || '').trim() }))
+      .filter((s) => s.clave || s.valor);
 
     const res = await onCrearProducto({
       codigo_interno: nuevo.codigo_interno.trim().toUpperCase(),
@@ -191,6 +324,7 @@ export default function Inventario({
       ubicacion: nuevo.ubicacion.trim(),
       vehiculos_compatibles: nuevo.vehiculos_compatibles.trim(),
       descripcion: nuevo.descripcion.trim(),
+      especificaciones_extra: specsLimpias,
       precio: parseFloat(nuevo.precio),
       stockInicial: parseInt(nuevo.stock || '0', 10),
       stock_minimo: parseInt(nuevo.stock_minimo || '5', 10),
@@ -212,12 +346,89 @@ export default function Inventario({
         precio: '',
         stock: '',
         stock_minimo: '5',
+        especificaciones_extra: [],
       });
       setArchivoFoto(null);
       setPreviewFoto('');
       if (inputFotoRef.current) inputFotoRef.current.value = '';
     } else {
       mostrarAviso('error', res?.error || 'Error al guardar el producto');
+    }
+    setGuardando(false);
+  };
+
+  const handleGuardarEntrada = async (e) => {
+    e.preventDefault();
+    const cantidad = parseInt(cantEntrada, 10);
+    if (!entradaProd || isNaN(cantidad) || cantidad <= 0 || guardando) return;
+    setGuardando(true);
+    const res = await onRegistrarEntrada(
+      entradaProd.id,
+      cantidad,
+      motivoEntrada.trim() || 'Entrada de almacén'
+    );
+    if (res?.ok) {
+      mostrarAviso('ok', `Se ingresaron +${cantidad} ${entradaProd.unidad_medida || 'uds'} a "${entradaProd.nombre}".`);
+      setEntradaProd(null);
+      setCantEntrada('');
+      setMotivoEntrada('Reposición de proveedor');
+    } else {
+      mostrarAviso('error', res?.error || 'Error al ingresar stock');
+    }
+    setGuardando(false);
+  };
+
+  const iniciarEdicion = (prod) => {
+    setEditando({
+      ...prod,
+      especificaciones_extra: Array.isArray(prod.especificaciones_extra)
+        ? prod.especificaciones_extra
+        : [],
+    });
+    setEditArchivoFoto(null);
+    setEditPreviewFoto(prod.foto_url || '');
+  };
+
+  const cancelarEdicion = () => {
+    setEditando(null);
+    setEditArchivoFoto(null);
+    setEditPreviewFoto('');
+    setAgregandoRapido(null);
+  };
+
+  const handleGuardarEdicion = async (e) => {
+    e.preventDefault();
+    if (!editando || guardando) return;
+    setGuardando(true);
+
+    const specsLimpias = (editando.especificaciones_extra || [])
+      .map((s) => ({ clave: (s.clave || '').trim(), valor: (s.valor || '').trim() }))
+      .filter((s) => s.clave || s.valor);
+
+    const res = await onActualizarProducto(
+      editando.id,
+      {
+        codigo_interno: (editando.codigo_interno || '').trim().toUpperCase(),
+        referencia: (editando.referencia || '').trim().toUpperCase(),
+        nombre: editando.nombre.trim(),
+        marca: (editando.marca || '').trim(),
+        categoria: editando.categoria || 'Partes de Carros',
+        unidad_medida: editando.unidad_medida || 'Unidad',
+        ubicacion: (editando.ubicacion || '').trim(),
+        vehiculos_compatibles: (editando.vehiculos_compatibles || '').trim(),
+        descripcion: (editando.descripcion || '').trim(),
+        especificaciones_extra: specsLimpias,
+        precio: parseFloat(editando.precio),
+        stock_minimo: parseInt(editando.stock_minimo || '5', 10),
+        foto_url: editando.foto_url || '',
+      },
+      editArchivoFoto
+    );
+    if (res?.ok) {
+      mostrarAviso('ok', 'Producto actualizado.');
+      cancelarEdicion();
+    } else {
+      mostrarAviso('error', res?.error || 'Error al actualizar');
     }
     setGuardando(false);
   };
@@ -260,74 +471,14 @@ export default function Inventario({
     XLSX.writeFile(wb, 'plantilla_carga_productos_chispa_speed_7.xlsx');
   };
 
-  // Carga masiva desde Excel o CSV
-  const handleCargaMasiva = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setGuardando(true);
-    try {
-      const buffer = await file.arrayBuffer();
-      const wb = XLSX.read(buffer, { type: 'array' });
-      const hoja = wb.Sheets[wb.SheetNames[0]];
-      const filas = XLSX.utils.sheet_to_json(hoja, { defval: '' });
-
-      const lote = [];
-      for (const fila of filas) {
-        const norm = {};
-        Object.entries(fila).forEach(([k, v]) => {
-          norm[normalizarClave(k)] = v;
-        });
-
-        const nombre = String(norm.nombre || norm.producto || norm.articulo || '').trim();
-        if (!nombre) continue;
-
-        const catCruda = String(norm.categoria || '').trim();
-        const catValida =
-          CATEGORIAS_FIJAS.find((c) => normalizarClave(c) === normalizarClave(catCruda)) ||
-          catCruda ||
-          'Partes Mecánicas';
-
-        lote.push({
-          codigo_interno: String(norm.codigo_interno || norm.codigo || '').trim().toUpperCase(),
-          nombre,
-          marca: String(norm.marca || '').trim(),
-          referencia: String(norm.referencia || norm.ref || '').trim().toUpperCase(),
-          categoria: catValida,
-          unidad_medida: String(norm.unidad_medida || norm.unidad || norm.medida || 'Unidad').trim(),
-          precio: Math.max(0, parseFloat(norm.precio || norm.precio_usd || 0) || 0),
-          stock: Math.max(0, parseInt(norm.stock || norm.existencia || norm.cantidad || 0, 10) || 0),
-          stock_minimo: Math.max(0, parseInt(norm.stock_minimo || 5, 10) || 5),
-          vehiculos_compatibles: String(
-            norm.vehiculos_compatibles || norm.vehiculos || norm.compatibilidad || ''
-          ).trim(),
-          ubicacion: String(norm.ubicacion || norm.estante || '').trim(),
-          descripcion: String(norm.descripcion || norm.caracteristicas || '').trim(),
-        });
-      }
-
-      if (lote.length === 0) {
-        mostrarAviso('error', 'No se encontraron filas válidas (se requiere al menos la columna "nombre").');
-      } else {
-        const res = await onImportarProductosMasivo(lote);
-        if (res?.ok) {
-          mostrarAviso('ok', `Se importaron ${lote.length} productos correctamente.`);
-        } else {
-          mostrarAviso('error', res?.error || 'Error en la carga masiva');
-        }
-      }
-    } catch (err) {
-      mostrarAviso('error', `No se pudo leer el archivo: ${err.message}`);
-    } finally {
-      setGuardando(false);
-      if (inputExcelRef.current) inputExcelRef.current.value = '';
-    }
-  };
-
-  // Extraer Catálogo en Excel (.xlsx)
+  // Exportar Catálogo Excel
   const exportarCatalogoExcel = () => {
     const datos = productosFiltrados.map((p) => {
       const precioUsd = Number(p.precio);
       const precioBinance = descBinance > 0 ? precioUsd * (1 - descBinance / 100) : precioUsd;
+      const specs = (Array.isArray(p.especificaciones_extra) ? p.especificaciones_extra : [])
+        .map((s) => `${s.clave}: ${s.valor}`)
+        .join(' | ');
       return {
         'Código Interno': p.codigo_interno || '',
         Referencia: p.referencia || '',
@@ -336,7 +487,7 @@ export default function Inventario({
         Categoría: p.categoria || '',
         'Unidad / Medida': p.unidad_medida || 'Unidad',
         'Vehículos Compatibles': p.vehiculos_compatibles || '',
-        Especificaciones: p.descripcion || '',
+        Especificaciones: [p.descripcion, specs].filter(Boolean).join(' · '),
         Ubicación: p.ubicacion || '',
         Existencia: p.stock,
         'Precio ($)': Number(precioUsd.toFixed(2)),
@@ -350,11 +501,11 @@ export default function Inventario({
     XLSX.writeFile(wb, `catalogo_la_chispa_speed_7_${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
-  // Extraer Catálogo Imprimible / PDF con fotos
+  // Extraer Catálogo Imprimible / PDF con fotos y specs extra
   const exportarCatalogoPDF = () => {
     const ventana = window.open('', '_blank', 'width=1050,height=780');
     if (!ventana) {
-      mostrarAviso('error', 'Tu navegador bloqueó la ventana emergente. Permite ventanas emergentes para imprimir el catálogo.');
+      mostrarAviso('error', 'Permite ventanas emergentes para imprimir el catálogo.');
       return;
     }
 
@@ -363,6 +514,9 @@ export default function Inventario({
         const precioUsd = Number(p.precio);
         const precioBinance = descBinance > 0 ? precioUsd * (1 - descBinance / 100) : precioUsd;
         const precioBs = precioUsd * tasaBcv;
+        const specsHtml = (Array.isArray(p.especificaciones_extra) ? p.especificaciones_extra : [])
+          .map((s) => `<span class="spec-chip">${s.clave}: <strong>${s.valor}</strong></span>`)
+          .join('');
         return `
           <div class="card">
             <div class="img-box">
@@ -381,6 +535,7 @@ export default function Inventario({
               <h3>${p.nombre}</h3>
               <p class="meta">${p.categoria || ''} · Presentación: <strong>${p.unidad_medida || 'Unidad'}</strong></p>
               ${p.vehiculos_compatibles ? `<p class="compat"><strong>Vehículos:</strong> ${p.vehiculos_compatibles}</p>` : ''}
+              ${specsHtml ? `<div class="specs">${specsHtml}</div>` : ''}
               ${p.descripcion ? `<p class="desc">${p.descripcion}</p>` : ''}
               <div class="footer">
                 <div>
@@ -405,14 +560,14 @@ export default function Inventario({
         <meta charset="utf-8" />
         <title>Catálogo — ${nombreEmpresa}</title>
         <style>
-          * { box-sizing: border-box; font-family: Arial, sans-serif; }
+          * { box-sizing: border-box; font-family: 'Segoe UI', Arial, sans-serif; }
           body { margin: 0; padding: 24px; color: #0f172a; background: #fff; }
-          .header { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 3px solid #1e293b; padding-bottom: 12px; margin-bottom: 20px; }
+          .header { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 3px solid #0f172a; padding-bottom: 12px; margin-bottom: 20px; }
           .header h1 { margin: 0; font-size: 24px; }
           .header p { margin: 3px 0 0; font-size: 12px; color: #475569; }
           .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
           .card { border: 1px solid #cbd5e1; border-radius: 10px; padding: 12px; display: flex; gap: 12px; page-break-inside: avoid; }
-          .img-box { width: 96px; height: 96px; border-radius: 8px; overflow: hidden; border: 1px solid #e2e8f0; flex-shrink: 0; display: flex; align-items: center; justify-content: center; background: #f8fafc; }
+          .img-box { width: 100px; height: 100px; border-radius: 8px; overflow: hidden; border: 1px solid #e2e8f0; flex-shrink: 0; display: flex; align-items: center; justify-content: center; background: #f8fafc; }
           .img-box img { width: 100%; height: 100%; object-fit: cover; }
           .no-img { font-size: 10px; color: #94a3b8; font-weight: bold; }
           .info { flex: 1; min-width: 0; }
@@ -424,6 +579,8 @@ export default function Inventario({
           h3 { margin: 0 0 4px; font-size: 14px; }
           .meta { margin: 0 0 4px; font-size: 11px; color: #475569; }
           .compat { margin: 0 0 4px; font-size: 11px; color: #1e293b; }
+          .specs { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
+          .spec-chip { font-size: 9.5px; background: #f1f5f9; border: 1px solid #e2e8f0; padding: 1px 5px; border-radius: 4px; color: #334155; }
           .desc { margin: 0 0 6px; font-size: 11px; color: #64748b; }
           .footer { display: flex; justify-content: space-between; align-items: flex-end; border-top: 1px solid #e2e8f0; padding-top: 6px; margin-top: 6px; }
           .price { font-size: 16px; font-weight: bold; color: #047857; }
@@ -457,69 +614,6 @@ export default function Inventario({
     ventana.document.close();
   };
 
-  const handleGuardarEntrada = async (e) => {
-    e.preventDefault();
-    const cantidad = parseInt(cantEntrada, 10);
-    if (!entradaProd || isNaN(cantidad) || cantidad <= 0 || guardando) return;
-    setGuardando(true);
-    const res = await onRegistrarEntrada(
-      entradaProd.id,
-      cantidad,
-      motivoEntrada.trim() || 'Entrada de almacén'
-    );
-    if (res?.ok) {
-      mostrarAviso('ok', `Se ingresaron +${cantidad} uds a "${entradaProd.nombre}".`);
-      setEntradaProd(null);
-      setCantEntrada('');
-      setMotivoEntrada('Reposición de proveedor');
-    } else {
-      mostrarAviso('error', res?.error || 'Error al ingresar stock');
-    }
-    setGuardando(false);
-  };
-
-  const iniciarEdicion = (prod) => {
-    setEditando({ ...prod });
-    setEditArchivoFoto(null);
-    setEditPreviewFoto(prod.foto_url || '');
-  };
-
-  const cancelarEdicion = () => {
-    setEditando(null);
-    setEditArchivoFoto(null);
-    setEditPreviewFoto('');
-  };
-
-  const handleGuardarEdicion = async () => {
-    if (!editando || guardando) return;
-    setGuardando(true);
-    const res = await onActualizarProducto(
-      editando.id,
-      {
-        codigo_interno: (editando.codigo_interno || '').trim().toUpperCase(),
-        referencia: (editando.referencia || '').trim().toUpperCase(),
-        nombre: editando.nombre.trim(),
-        marca: (editando.marca || '').trim(),
-        categoria: editando.categoria || 'Partes Mecánicas',
-        unidad_medida: editando.unidad_medida || 'Unidad',
-        ubicacion: (editando.ubicacion || '').trim(),
-        vehiculos_compatibles: (editando.vehiculos_compatibles || '').trim(),
-        descripcion: (editando.descripcion || '').trim(),
-        precio: parseFloat(editando.precio),
-        stock_minimo: parseInt(editando.stock_minimo || '5', 10),
-        foto_url: editando.foto_url || '',
-      },
-      editArchivoFoto
-    );
-    if (res?.ok) {
-      mostrarAviso('ok', 'Producto actualizado.');
-      cancelarEdicion();
-    } else {
-      mostrarAviso('error', res?.error || 'Error al actualizar');
-    }
-    setGuardando(false);
-  };
-
   const handleBorrarMovimiento = async (mov) => {
     if (!confirm(`¿Eliminar este registro del historial (${mov.tipo} de ${mov.cantidad})?`)) return;
     const res = await onEliminarMovimiento(mov.id);
@@ -527,75 +621,134 @@ export default function Inventario({
     else mostrarAviso('error', res?.error || 'No se pudo eliminar');
   };
 
-  const totalDisponibles = productos.filter((p) => p.stock > p.stock_minimo).length;
-  const totalBajos = productos.filter((p) => p.stock > 0 && p.stock <= p.stock_minimo).length;
-  const totalAgotados = productos.filter((p) => p.stock === 0).length;
-
   const inputBase =
-    'px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500';
+    'w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500';
 
   return (
     <div className="space-y-6">
-      {/* Encabezado + Acciones de Catálogo y Carga Masiva */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      {/* Encabezado Principal + Botones de Acción */}
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold text-slate-800 dark:text-slate-100">
-            {esAdmin ? 'Inventario, Organización y Catálogo' : 'Catálogo e Inventario'}
+          <h2 className="text-2xl font-extrabold text-slate-800 dark:text-white tracking-tight">
+            {esAdmin ? 'Inventario y Catálogo Inteligente' : 'Catálogo de Repuestos'}
           </h2>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Código interno, marcas guardadas, categorías, unidades, compatibilidad vehicular y fotos
+            Fichas técnicas, compatibilidad vehicular, categorías personalizables e importación con
+            fotos desde Excel o PDF
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {esAdmin && (
+            <>
+              <button
+                type="button"
+                onClick={() => setMostrarFormulario(!mostrarFormulario)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm cursor-pointer transition"
+              >
+                <PackagePlus className="w-4 h-4" />
+                {mostrarFormulario ? 'Ocultar Formulario' : '+ Nuevo Producto'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMostrarImportador(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-slate-950 text-xs font-extrabold rounded-xl shadow-sm cursor-pointer transition"
+              >
+                <Sparkles className="w-4 h-4" />
+                Importar Excel / PDF + Fotos
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMostrarGestorListas(!mostrarGestorListas)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold rounded-xl cursor-pointer transition"
+              >
+                <Sliders className="w-4 h-4 text-amber-400" />
+                Categorías / Marcas
+              </button>
+
+              <button
+                type="button"
+                onClick={descargarPlantillaExcel}
+                className="inline-flex items-center gap-1.5 px-3 py-2 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-xs font-semibold rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                title="Descargar plantilla Excel de ejemplo"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-emerald-600" /> Plantilla
+              </button>
+            </>
+          )}
+
           <button
             type="button"
             onClick={exportarCatalogoPDF}
             disabled={productosFiltrados.length === 0}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 text-white text-xs font-semibold rounded-xl hover:bg-indigo-700 disabled:bg-slate-400 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-xs font-semibold rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
           >
-            <Printer className="w-4 h-4" /> Extraer Catálogo PDF
+            <Printer className="w-4 h-4 text-indigo-500" /> Catálogo PDF
           </button>
 
           <button
             type="button"
             onClick={exportarCatalogoExcel}
             disabled={productosFiltrados.length === 0}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 text-white text-xs font-semibold rounded-xl hover:bg-emerald-700 disabled:bg-slate-400 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-xl disabled:opacity-50 cursor-pointer"
           >
-            <Download className="w-4 h-4" /> Catálogo Excel
+            <Download className="w-4 h-4" /> Excel
           </button>
+        </div>
+      </div>
 
-          {esAdmin && (
-            <>
-              <button
-                type="button"
-                onClick={descargarPlantillaExcel}
-                className="inline-flex items-center gap-1.5 px-3 py-2 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-xs font-semibold rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                <FileSpreadsheet className="w-4 h-4 text-emerald-600" /> Plantilla
-              </button>
+      {/* KPIs del Almacén */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex items-center justify-between">
+          <div>
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Total Repuestos</p>
+            <p className="text-xl font-extrabold text-slate-800 dark:text-white mt-0.5">
+              {productos.length}
+            </p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400">
+            <Package className="w-5 h-5" />
+          </div>
+        </div>
 
-              <label className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold rounded-xl cursor-pointer">
-                <Upload className="w-4 h-4" /> Carga Masiva Excel/CSV
-                <input
-                  ref={inputExcelRef}
-                  type="file"
-                  accept=".xlsx,.xls,.csv"
-                  onChange={handleCargaMasiva}
-                  className="hidden"
-                />
-              </label>
+        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex items-center justify-between">
+          <div>
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              {esAdmin ? 'Valor Inventario' : 'Disponibles'}
+            </p>
+            <p className="text-xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5">
+              {esAdmin ? `$${valorInventario.toFixed(2)}` : `${totalDisponibles} ítems`}
+            </p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400">
+            <DollarSign className="w-5 h-5" />
+          </div>
+        </div>
 
-              <button
-                type="button"
-                onClick={() => setMostrarGestorMarcas(!mostrarGestorMarcas)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-800 dark:bg-slate-800 text-white text-xs font-semibold rounded-xl hover:bg-slate-700 cursor-pointer"
-              >
-                <Tag className="w-4 h-4 text-amber-400" /> Marcas ({marcasGuardadas.length})
-              </button>
-            </>
-          )}
+        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex items-center justify-between">
+          <div>
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Stock Bajo</p>
+            <p className="text-xl font-extrabold text-amber-600 dark:text-amber-400 mt-0.5">
+              {totalBajos}
+            </p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400">
+            <AlertTriangle className="w-5 h-5" />
+          </div>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex items-center justify-between">
+          <div>
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Agotados</p>
+            <p className="text-xl font-extrabold text-rose-600 dark:text-rose-400 mt-0.5">
+              {totalAgotados}
+            </p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400">
+            <AlertCircle className="w-5 h-5" />
+          </div>
         </div>
       </div>
 
@@ -616,196 +769,389 @@ export default function Inventario({
         </div>
       )}
 
-      {/* Gestor rápido de marcas guardadas (SOLO ADMIN) */}
-      {esAdmin && mostrarGestorMarcas && (
-        <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-indigo-200 dark:border-indigo-900 shadow-sm space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
-              <Tag className="w-4 h-4 text-indigo-500" /> Marcas Guardadas (Selección Rápida)
-            </h3>
+      {/* Gestor de Categorías, Marcas y Unidades (SOLO ADMIN) */}
+      {esAdmin && mostrarGestorListas && (
+        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-indigo-200 dark:border-indigo-900 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex gap-1.5">
+              {[
+                { id: 'categorias', label: `Categorías (${categoriasLista.length})`, icon: Layers },
+                { id: 'marcas', label: `Marcas (${marcasLista.length})`, icon: Tag },
+                { id: 'unidades', label: `Unidades (${unidadesLista.length})`, icon: Ruler },
+              ].map((t) => {
+                const Icon = t.icon;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setPestanaGestor(t.id)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                      pestanaGestor === t.id
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" /> {t.label}
+                  </button>
+                );
+              })}
+            </div>
             <button
               type="button"
-              onClick={() => setMostrarGestorMarcas(false)}
-              className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              onClick={() => setMostrarGestorListas(false)}
+              className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
-          <form onSubmit={handleAgregarMarcaRapida} className="flex gap-2">
+
+          <form onSubmit={handleAgregarEnGestor} className="flex gap-2">
             <input
               type="text"
-              placeholder="Nueva marca (ej: NGK, Motul, Bera, Bosch, Gates...)"
-              value={nuevaMarcaTexto}
-              onChange={(e) => setNuevaMarcaTexto(e.target.value)}
+              placeholder={
+                pestanaGestor === 'categorias'
+                  ? 'Nueva categoría (ej: Partes de Carros, Carrocería, Iluminación LED...)'
+                  : pestanaGestor === 'marcas'
+                    ? 'Nueva marca (ej: NGK, Motul, Bosch, Bera, Gates...)'
+                    : 'Nueva unidad de medida (ej: Blíster, Tambor 200L, Docena...)'
+              }
+              value={nuevoItemLista}
+              onChange={(e) => setNuevoItemLista(e.target.value)}
               className={`flex-1 ${inputBase}`}
             />
             <button
               type="submit"
-              className="px-4 py-2 bg-indigo-600 text-white text-xs font-semibold rounded-lg hover:bg-indigo-700 cursor-pointer"
+              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl cursor-pointer shrink-0"
             >
-              + Guardar Marca
+              + Añadir
             </button>
           </form>
+
           <div className="flex flex-wrap gap-2">
-            {(marcas || []).map((m) => (
-              <span
-                key={m.id}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300"
-              >
-                {m.nombre}
-                <button
-                  type="button"
-                  onClick={() => onEliminarMarca(m.id)}
-                  className="hover:text-red-500 cursor-pointer"
-                  title="Eliminar marca"
+            {pestanaGestor === 'categorias' &&
+              (categorias || []).map((c) => (
+                <span
+                  key={c.id}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-900"
                 >
-                  <X className="w-3 h-3" />
-                </button>
-              </span>
-            ))}
+                  {c.nombre}
+                  {onEliminarCategoria && (
+                    <button
+                      type="button"
+                      onClick={() => onEliminarCategoria(c.id)}
+                      className="hover:text-red-500 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </span>
+              ))}
+
+            {pestanaGestor === 'marcas' &&
+              (marcas || []).map((m) => (
+                <span
+                  key={m.id}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-900"
+                >
+                  {m.nombre}
+                  {onEliminarMarca && (
+                    <button
+                      type="button"
+                      onClick={() => onEliminarMarca(m.id)}
+                      className="hover:text-red-500 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </span>
+              ))}
+
+            {pestanaGestor === 'unidades' &&
+              (unidades || []).map((u) => (
+                <span
+                  key={u.id}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700"
+                >
+                  {u.nombre}
+                  {onEliminarUnidad && (
+                    <button
+                      type="button"
+                      onClick={() => onEliminarUnidad(u.id)}
+                      className="hover:text-red-500 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </span>
+              ))}
           </div>
         </div>
       )}
 
-      {/* Formulario crear producto completo (SOLO ADMIN) */}
-      {esAdmin && (
+      {/* Formulario Registrar Nuevo Producto (SOLO ADMIN) */}
+      {esAdmin && mostrarFormulario && (
         <form
           onSubmit={handleCrear}
-          className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4"
+          className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-5"
         >
-          <div className="flex items-center gap-2 text-slate-800 dark:text-slate-100 font-semibold">
-            <PackagePlus className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-            <h3>Registrar Nuevo Repuesto / Producto</h3>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
-            <input
-              type="text"
-              placeholder="Código Interno (ej: REP-001)"
-              value={nuevo.codigo_interno}
-              onChange={(e) => setNuevo({ ...nuevo, codigo_interno: e.target.value })}
-              className={inputBase}
-            />
-            <input
-              type="text"
-              placeholder="Nombre del repuesto *"
-              value={nuevo.nombre}
-              onChange={(e) => setNuevo({ ...nuevo, nombre: e.target.value })}
-              required
-              className={`lg:col-span-2 ${inputBase}`}
-            />
-            <input
-              type="text"
-              placeholder="Referencia (ej: BKR6EIX)"
-              value={nuevo.referencia}
-              onChange={(e) => setNuevo({ ...nuevo, referencia: e.target.value })}
-              className={inputBase}
-            />
-            <div className="flex gap-1">
-              <select
-                value={marcasGuardadas.includes(nuevo.marca) ? nuevo.marca : '__otra__'}
-                onChange={(e) => {
-                  if (e.target.value !== '__otra__') setNuevo({ ...nuevo, marca: e.target.value });
-                }}
-                className={`w-full ${inputBase}`}
-              >
-                <option value="">-- Marca rápida --</option>
-                {marcasGuardadas.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-                <option value="__otra__">Escribir nueva...</option>
-              </select>
+          <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+            <div className="flex items-center gap-2 text-slate-800 dark:text-white font-bold">
+              <PackagePlus className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+              <h3>Registrar Nuevo Repuesto / Producto</h3>
             </div>
-            <input
-              type="text"
-              placeholder="O escribe marca nueva"
-              value={nuevo.marca}
-              onChange={(e) => setNuevo({ ...nuevo, marca: e.target.value })}
-              className={inputBase}
-            />
+            <button
+              type="button"
+              onClick={() => setMostrarFormulario(false)}
+              className="text-slate-400 hover:text-slate-600 cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
           </div>
 
+          {/* Fila 1: Código, Nombre, Referencia */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
-            <select
-              value={nuevo.categoria}
-              onChange={(e) => setNuevo({ ...nuevo, categoria: e.target.value })}
-              className={inputBase}
-            >
-              {CATEGORIAS_FIJAS.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Código Interno
+              </label>
+              <input
+                type="text"
+                placeholder="Ej: REP-001"
+                value={nuevo.codigo_interno}
+                onChange={(e) => setNuevo({ ...nuevo, codigo_interno: e.target.value })}
+                className={inputBase}
+              />
+            </div>
 
-            <select
-              value={nuevo.unidad_medida}
-              onChange={(e) => setNuevo({ ...nuevo, unidad_medida: e.target.value })}
-              className={inputBase}
-            >
-              {UNIDADES_MEDIDA.map((u) => (
-                <option key={u} value={u}>
-                  Medida: {u}
-                </option>
-              ))}
-            </select>
+            <div className="lg:col-span-3">
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Nombre del Repuesto / Producto *
+              </label>
+              <input
+                type="text"
+                required
+                placeholder="Ej: Pastillas de Freno Delanteras Cerámica"
+                value={nuevo.nombre}
+                onChange={(e) => setNuevo({ ...nuevo, nombre: e.target.value })}
+                className={inputBase}
+              />
+            </div>
 
-            <input
-              type="number"
-              step="0.01"
-              min="0"
-              placeholder="Precio ($) *"
-              value={nuevo.precio}
-              onChange={(e) => setNuevo({ ...nuevo, precio: e.target.value })}
-              required
-              className={inputBase}
-            />
-            <input
-              type="number"
-              min="0"
-              placeholder="Existencia inicial *"
-              value={nuevo.stock}
-              onChange={(e) => setNuevo({ ...nuevo, stock: e.target.value })}
-              required
-              className={inputBase}
-            />
-            <input
-              type="number"
-              min="0"
-              placeholder="Stock mínimo"
-              value={nuevo.stock_minimo}
-              onChange={(e) => setNuevo({ ...nuevo, stock_minimo: e.target.value })}
-              className={inputBase}
-            />
-            <input
-              type="text"
-              placeholder="Ubicación (ej: Estante A2)"
-              value={nuevo.ubicacion}
-              onChange={(e) => setNuevo({ ...nuevo, ubicacion: e.target.value })}
-              className={inputBase}
-            />
+            <div className="lg:col-span-2">
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Referencia / OEM
+              </label>
+              <input
+                type="text"
+                placeholder="Ej: D1210 / BKR6EIX"
+                value={nuevo.referencia}
+                onChange={(e) => setNuevo({ ...nuevo, referencia: e.target.value })}
+                className={inputBase}
+              />
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-6 gap-3 items-center">
-            <input
-              type="text"
-              placeholder="Vehículos compatibles (ej: Corolla 09-16, Aveo, Bera SBR 150...)"
-              value={nuevo.vehiculos_compatibles}
-              onChange={(e) => setNuevo({ ...nuevo, vehiculos_compatibles: e.target.value })}
-              className={`lg:col-span-2 ${inputBase}`}
-            />
-            <input
-              type="text"
-              placeholder="Especificaciones técnicas (medida exacta, ml/L, voltaje, material, rosca...)"
-              value={nuevo.descripcion}
-              onChange={(e) => setNuevo({ ...nuevo, descripcion: e.target.value })}
-              className={`lg:col-span-2 ${inputBase}`}
-            />
+          {/* Fila 2: Categoría (+ botón añadir), Marca (+ botón añadir), Unidad (+ botón añadir) */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {/* Categoría con botón + */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Categoría (Partes de Carros, Motos, etc.)
+              </label>
+              <div className="flex gap-1.5">
+                <select
+                  value={nuevo.categoria}
+                  onChange={(e) => setNuevo({ ...nuevo, categoria: e.target.value })}
+                  className={inputBase}
+                >
+                  {categoriasLista.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAgregandoRapido(agregandoRapido === 'categoria' ? null : 'categoria');
+                    setTextoRapido('');
+                  }}
+                  title="Añadir nueva categoría"
+                  className="px-3 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-xl cursor-pointer shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Marca con botón + */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Marca del Repuesto
+              </label>
+              <div className="flex gap-1.5">
+                <select
+                  value={nuevo.marca}
+                  onChange={(e) => setNuevo({ ...nuevo, marca: e.target.value })}
+                  className={inputBase}
+                >
+                  <option value="">-- Seleccionar marca --</option>
+                  {marcasLista.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAgregandoRapido(agregandoRapido === 'marca' ? null : 'marca');
+                    setTextoRapido('');
+                  }}
+                  title="Añadir nueva marca"
+                  className="px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl cursor-pointer shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Unidad con botón + */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Unidad / Presentación (ml, L, Pieza, Kit...)
+              </label>
+              <div className="flex gap-1.5">
+                <select
+                  value={nuevo.unidad_medida}
+                  onChange={(e) => setNuevo({ ...nuevo, unidad_medida: e.target.value })}
+                  className={inputBase}
+                >
+                  {unidadesLista.map((u) => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAgregandoRapido(agregandoRapido === 'unidad' ? null : 'unidad');
+                    setTextoRapido('');
+                  }}
+                  title="Añadir nueva unidad de medida"
+                  className="px-3 bg-slate-800 dark:bg-slate-700 hover:bg-slate-700 text-white font-bold rounded-xl cursor-pointer shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Cajón inline cuando pulsa el botón "+" de Categoría / Marca / Unidad */}
+          {agregandoRapido && (
+            <div className="flex flex-col sm:flex-row gap-2 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800">
+              <input
+                type="text"
+                autoFocus
+                placeholder={
+                  agregandoRapido === 'categoria'
+                    ? 'Escribe la nueva categoría (ej: Accesorios 4x4, Carrocería, Latonería)...'
+                    : agregandoRapido === 'marca'
+                      ? 'Escribe la nueva marca (ej: Toyota Original, Denso, KYB)...'
+                      : 'Escribe la nueva unidad (ej: Paila 19L, Blíster x4)...'
+                }
+                value={textoRapido}
+                onChange={(e) => setTextoRapido(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    guardarRapido('nuevo');
+                  }
+                }}
+                className={`flex-1 ${inputBase}`}
+              />
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => guardarRapido('nuevo')}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl cursor-pointer"
+                >
+                  Guardar y Usar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAgregandoRapido(null)}
+                  className="px-3 py-2 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-semibold rounded-xl border border-slate-300 dark:border-slate-700 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Fila 3: Precio, Stock, Mínimo, Ubicación y Foto */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Precio Lista ($) *
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                required
+                placeholder="0.00"
+                value={nuevo.precio}
+                onChange={(e) => setNuevo({ ...nuevo, precio: e.target.value })}
+                className={inputBase}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Existencia Inicial *
+              </label>
+              <input
+                type="number"
+                min="0"
+                required
+                placeholder="0"
+                value={nuevo.stock}
+                onChange={(e) => setNuevo({ ...nuevo, stock: e.target.value })}
+                className={inputBase}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Stock Mínimo
+              </label>
+              <input
+                type="number"
+                min="0"
+                value={nuevo.stock_minimo}
+                onChange={(e) => setNuevo({ ...nuevo, stock_minimo: e.target.value })}
+                className={inputBase}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Ubicación / Estante
+              </label>
+              <input
+                type="text"
+                placeholder="Ej: Pasillo B - Estante 3"
+                value={nuevo.ubicacion}
+                onChange={(e) => setNuevo({ ...nuevo, ubicacion: e.target.value })}
+                className={inputBase}
+              />
+            </div>
+
             <div className="flex items-center gap-2">
-              <label className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 cursor-pointer truncate">
-                <Upload className="w-3.5 h-3.5 shrink-0" />
+              <label className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl border border-slate-300 dark:border-slate-700 cursor-pointer truncate">
+                <Upload className="w-4 h-4 shrink-0" />
                 <span className="truncate">{archivoFoto ? 'Cambiar foto' : 'Subir foto'}</span>
                 <input
                   ref={inputFotoRef}
@@ -819,17 +1165,113 @@ export default function Inventario({
                 <img
                   src={previewFoto}
                   alt="Vista previa"
-                  className="w-9 h-9 rounded-lg object-cover border border-slate-300 shrink-0"
+                  className="w-10 h-10 rounded-xl object-cover border border-slate-300 shrink-0"
                 />
               )}
             </div>
+          </div>
+
+          {/* Fila 4: Vehículos y Descripción */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Vehículos Compatibles
+              </label>
+              <input
+                type="text"
+                placeholder="Ej: Toyota Corolla 09-16, Aveo, Spark, Bera SBR 150..."
+                value={nuevo.vehiculos_compatibles}
+                onChange={(e) => setNuevo({ ...nuevo, vehiculos_compatibles: e.target.value })}
+                className={inputBase}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Descripción General
+              </label>
+              <input
+                type="text"
+                placeholder="Notas comerciales o detalles generales del producto..."
+                value={nuevo.descripcion}
+                onChange={(e) => setNuevo({ ...nuevo, descripcion: e.target.value })}
+                className={inputBase}
+              />
+            </div>
+          </div>
+
+          {/* Especificaciones Técnicas Adicionales Personalizables */}
+          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                Especificaciones Técnicas Extra (opcional)
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {SUGERENCIAS_SPECS.map((sug) => (
+                  <button
+                    key={sug}
+                    type="button"
+                    onClick={() => addSpec(false, sug)}
+                    className="px-2 py-0.5 text-[11px] font-semibold rounded-md bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-indigo-500 hover:text-indigo-600 cursor-pointer"
+                  >
+                    + {sug}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => addSpec(false, '')}
+                  className="px-2.5 py-0.5 text-[11px] font-bold rounded-md bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer"
+                >
+                  + Campo libre
+                </button>
+              </div>
+            </div>
+
+            {nuevo.especificaciones_extra.length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                {nuevo.especificaciones_extra.map((spec, idx) => (
+                  <div key={idx} className="flex gap-1.5 items-center">
+                    <input
+                      type="text"
+                      placeholder="Característica (ej: Voltaje)"
+                      value={spec.clave}
+                      onChange={(e) => updateSpec(false, idx, 'clave', e.target.value)}
+                      className="w-2/5 px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Valor (ej: 12V / 946 ml)"
+                      value={spec.valor}
+                      onChange={(e) => updateSpec(false, idx, 'valor', e.target.value)}
+                      className="flex-1 px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => removeSpec(false, idx)}
+                      className="p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-lg cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setMostrarFormulario(false)}
+              className="px-4 py-2.5 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-sm font-semibold rounded-xl cursor-pointer"
+            >
+              Cerrar
+            </button>
             <button
               type="submit"
               disabled={guardando}
-              className="flex items-center justify-center gap-1.5 px-4 py-2 bg-indigo-600 text-white text-sm font-semibold rounded-lg hover:bg-indigo-700 disabled:bg-indigo-400 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-400 text-white text-sm font-bold rounded-xl shadow-sm cursor-pointer"
             >
-              <Plus className="w-4 h-4" />
-              {guardando ? 'Guardando...' : 'Guardar'}
+              <Check className="w-4 h-4" />
+              {guardando ? 'Guardando...' : 'Guardar en Inventario'}
             </button>
           </div>
         </form>
@@ -839,11 +1281,11 @@ export default function Inventario({
       {esAdmin && entradaProd && (
         <form
           onSubmit={handleGuardarEntrada}
-          className="bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900 p-4 rounded-xl flex flex-col md:flex-row items-end gap-3"
+          className="bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900 p-4 rounded-2xl flex flex-col md:flex-row items-end gap-3"
         >
           <div className="flex-1 w-full">
-            <label className="block text-xs font-semibold text-indigo-900 dark:text-indigo-200 mb-1">
-              Ingresar mercancía a: {entradaProd.nombre} (actual: {entradaProd.stock}{' '}
+            <label className="block text-xs font-bold text-indigo-900 dark:text-indigo-200 mb-1">
+              Ingresar mercancía a: {entradaProd.nombre} (stock actual: {entradaProd.stock}{' '}
               {entradaProd.unidad_medida})
             </label>
             <input
@@ -851,11 +1293,11 @@ export default function Inventario({
               placeholder="Motivo (ej. Compra a proveedor)"
               value={motivoEntrada}
               onChange={(e) => setMotivoEntrada(e.target.value)}
-              className={`w-full ${inputBase}`}
+              className={inputBase}
             />
           </div>
           <div className="w-full md:w-36">
-            <label className="block text-xs font-semibold text-indigo-900 dark:text-indigo-200 mb-1">
+            <label className="block text-xs font-bold text-indigo-900 dark:text-indigo-200 mb-1">
               Cantidad (+)
             </label>
             <input
@@ -865,21 +1307,21 @@ export default function Inventario({
               autoFocus
               value={cantEntrada}
               onChange={(e) => setCantEntrada(e.target.value)}
-              className={`w-full ${inputBase}`}
+              className={inputBase}
             />
           </div>
           <div className="flex gap-2 w-full md:w-auto">
             <button
               type="submit"
               disabled={guardando}
-              className="px-4 py-2 bg-emerald-600 text-white text-sm font-semibold rounded-lg hover:bg-emerald-700 cursor-pointer"
+              className="px-4 py-2 bg-emerald-600 text-white text-sm font-semibold rounded-xl hover:bg-emerald-700 cursor-pointer"
             >
               Confirmar
             </button>
             <button
               type="button"
               onClick={() => setEntradaProd(null)}
-              className="px-4 py-2 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-200 text-sm font-medium rounded-lg border border-slate-300 dark:border-slate-700 cursor-pointer"
+              className="px-4 py-2 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-200 text-sm font-medium rounded-xl border border-slate-300 dark:border-slate-700 cursor-pointer"
             >
               Cancelar
             </button>
@@ -887,9 +1329,9 @@ export default function Inventario({
         </form>
       )}
 
-      {/* Organización por Categorías */}
+      {/* Pestañas de Categorías Dinámicas */}
       <div className="flex flex-wrap gap-2">
-        {['todas', ...CATEGORIAS_FIJAS].map((cat) => {
+        {['todas', ...categoriasLista].map((cat) => {
           const count =
             cat === 'todas'
               ? productos.length
@@ -898,26 +1340,26 @@ export default function Inventario({
             <button
               key={cat}
               onClick={() => setFiltroCategoria(cat)}
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
                 filtroCategoria === cat
-                  ? 'bg-amber-500 text-slate-950 shadow-xs'
+                  ? 'bg-amber-500 text-slate-950 shadow-sm'
                   : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
               }`}
             >
-              {cat === 'todas' ? 'Todas las Categorías' : cat} ({count})
+              {cat === 'todas' ? 'Todas' : cat} ({count})
             </button>
           );
         })}
       </div>
 
-      {/* Buscador + Filtros de Marca, Orden y Stock */}
+      {/* Buscador + Filtros + Selector Vista Tarjetas/Tabla */}
       <div className="flex flex-col xl:flex-row gap-3 justify-between">
         <div className="flex flex-col sm:flex-row gap-2.5 flex-1">
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
             <input
               type="text"
-              placeholder="Buscar por código interno, nombre, referencia, marca, vehículo o estante..."
+              placeholder="Buscar por código, nombre, referencia, marca, vehículo o especificación..."
               value={busqueda}
               onChange={(e) => setBusqueda(e.target.value)}
               className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -927,10 +1369,10 @@ export default function Inventario({
           <select
             value={filtroMarca}
             onChange={(e) => setFiltroMarca(e.target.value)}
-            className="px-3 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 sm:w-44"
+            className="px-3 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 sm:w-40"
           >
             <option value="todas">Todas las marcas</option>
-            {marcasGuardadas.map((marca) => (
+            {marcasLista.map((marca) => (
               <option key={marca} value={marca}>
                 {marca}
               </option>
@@ -940,355 +1382,390 @@ export default function Inventario({
           <select
             value={ordenarPor}
             onChange={(e) => setOrdenarPor(e.target.value)}
-            className="px-3 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 sm:w-44"
+            className="px-3 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 sm:w-40"
           >
-            <option value="nombre">Orden: Nombre A-Z</option>
-            <option value="codigo">Orden: Código Interno</option>
-            <option value="marca">Orden: Marca</option>
-            <option value="stock_asc">Orden: Menor Stock</option>
-            <option value="stock_desc">Orden: Mayor Stock</option>
-            <option value="precio_asc">Orden: Menor Precio</option>
-            <option value="precio_desc">Orden: Mayor Precio</option>
+            <option value="nombre">Nombre A-Z</option>
+            <option value="codigo">Código Interno</option>
+            <option value="marca">Marca</option>
+            <option value="stock_asc">Menor Stock</option>
+            <option value="stock_desc">Mayor Stock</option>
+            <option value="precio_asc">Menor Precio</option>
+            <option value="precio_desc">Mayor Precio</option>
           </select>
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
-          {[
-            { id: 'todos', label: `Todos (${productos.length})` },
-            { id: 'disponible', label: `OK (${totalDisponibles})` },
-            { id: 'bajo', label: `Bajos (${totalBajos})` },
-            { id: 'agotado', label: `Agotados (${totalAgotados})` },
-          ].map((tab) => (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex gap-1">
+            {[
+              { id: 'todos', label: 'Todos' },
+              { id: 'disponible', label: 'OK' },
+              { id: 'bajo', label: 'Bajos' },
+              { id: 'agotado', label: 'Agotados' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                onClick={() => setFiltroStock(tab.id)}
+                className={`px-3 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                  filtroStock === tab.id
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="inline-flex rounded-xl bg-white dark:bg-slate-900 p-1 border border-slate-200 dark:border-slate-800">
             <button
-              key={tab.id}
-              onClick={() => setFiltroStock(tab.id)}
-              className={`px-3 py-2 rounded-xl text-xs font-semibold transition cursor-pointer ${
-                filtroStock === tab.id
+              type="button"
+              onClick={() => setModoVista('tarjetas')}
+              className={`p-1.5 rounded-lg cursor-pointer ${
+                modoVista === 'tarjetas'
                   ? 'bg-indigo-600 text-white'
-                  : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-white'
               }`}
+              title="Vista Tarjetas Visuales"
             >
-              {tab.label}
+              <LayoutGrid className="w-4 h-4" />
             </button>
-          ))}
+            <button
+              type="button"
+              onClick={() => setModoVista('tabla')}
+              className={`p-1.5 rounded-lg cursor-pointer ${
+                modoVista === 'tabla'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-white'
+              }`}
+              title="Vista Tabla"
+            >
+              <List className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Tabla de productos */}
-      <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 uppercase text-xs">
-              <tr>
-                <th className="px-4 py-3">Foto</th>
-                <th className="px-4 py-3">Código / Producto / Vehículos</th>
-                <th className="px-4 py-3">Marca / Cat. / Medida</th>
-                <th className="px-4 py-3">Precio</th>
-                <th className="px-4 py-3">Existencia</th>
-                <th className="px-4 py-3 text-right">Acciones</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-              {productosFiltrados.length === 0 ? (
-                <tr>
-                  <td colSpan="6" className="px-5 py-8 text-center text-slate-400">
-                    No se encontraron productos con estos filtros.
-                  </td>
-                </tr>
-              ) : (
-                productosFiltrados.map((prod) => {
-                  const enEdicion = esAdmin && editando?.id === prod.id;
-                  const precioUsd = Number(prod.precio);
-                  const precioBinance =
-                    descBinance > 0 ? precioUsd * (1 - descBinance / 100) : precioUsd;
+      {/* VISTA 1: TARJETAS VISUALES */}
+      {modoVista === 'tarjetas' ? (
+        productosFiltrados.length === 0 ? (
+          <div className="bg-white dark:bg-slate-900 p-12 rounded-2xl border border-slate-200 dark:border-slate-800 text-center space-y-2">
+            <Package className="w-10 h-10 text-slate-300 dark:text-slate-700 mx-auto" />
+            <p className="text-sm font-semibold text-slate-500">
+              No se encontraron productos con estos filtros.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+            {productosFiltrados.map((prod) => {
+              const precioUsd = Number(prod.precio);
+              const precioBin = descBinance > 0 ? precioUsd * (1 - descBinance / 100) : precioUsd;
+              const specs = Array.isArray(prod.especificaciones_extra)
+                ? prod.especificaciones_extra
+                : [];
 
-                  return (
-                    <tr
-                      key={prod.id}
-                      className="hover:bg-slate-50 dark:hover:bg-slate-800/50 align-top"
+              return (
+                <div
+                  key={prod.id}
+                  className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs hover:shadow-md hover:border-indigo-300 dark:hover:border-indigo-700 transition overflow-hidden flex flex-col"
+                >
+                  {/* Imagen grande superior */}
+                  <div
+                    onClick={() => setFichaProd(prod)}
+                    className="relative h-44 bg-slate-100 dark:bg-slate-950 flex items-center justify-center overflow-hidden cursor-pointer group"
+                  >
+                    {prod.foto_url ? (
+                      <img
+                        src={prod.foto_url}
+                        alt={prod.nombre}
+                        className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+                      />
+                    ) : (
+                      <ImageIcon className="w-12 h-12 text-slate-300 dark:text-slate-700" />
+                    )}
+
+                    {/* Badge de stock */}
+                    <span
+                      className={`absolute top-2.5 right-2.5 px-2.5 py-1 text-[11px] font-bold rounded-full shadow-sm ${
+                        prod.stock === 0
+                          ? 'bg-red-600 text-white'
+                          : prod.stock <= prod.stock_minimo
+                            ? 'bg-amber-500 text-slate-950'
+                            : 'bg-emerald-600 text-white'
+                      }`}
                     >
-                      {/* Foto */}
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        {enEdicion ? (
-                          <div className="flex flex-col items-center gap-1.5 w-16">
-                            {editPreviewFoto ? (
-                              <img
-                                src={editPreviewFoto}
-                                alt={editando.nombre}
-                                className="w-12 h-12 rounded-lg object-cover border border-slate-300 dark:border-slate-700"
-                              />
-                            ) : (
-                              <div className="w-12 h-12 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400">
-                                <ImageIcon className="w-5 h-5" />
-                              </div>
-                            )}
-                            <label className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer">
-                              Cambiar
-                              <input
-                                type="file"
-                                accept="image/*"
-                                onChange={(e) => handleSeleccionarFoto(e, true)}
-                                className="hidden"
-                              />
-                            </label>
-                          </div>
-                        ) : (
+                      {prod.stock === 0
+                        ? 'Agotado'
+                        : `${prod.stock} ${prod.unidad_medida || 'uds'}`}
+                    </span>
+
+                    {prod.codigo_interno && (
+                      <span className="absolute top-2.5 left-2.5 font-mono text-[10px] font-bold bg-slate-900/85 text-amber-400 px-2 py-0.5 rounded-md backdrop-blur-xs">
+                        {prod.codigo_interno}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Contenido tarjeta */}
+                  <div className="p-4 flex-1 flex flex-col justify-between gap-3">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap gap-1">
+                        {prod.marca && (
+                          <span className="text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 px-2 py-0.5 rounded-md">
+                            {prod.marca}
+                          </span>
+                        )}
+                        <span className="text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 px-2 py-0.5 rounded-md">
+                          {prod.categoria || 'General'}
+                        </span>
+                        {prod.referencia && (
+                          <span className="font-mono text-[10px] bg-slate-800 text-white px-1.5 py-0.5 rounded-md">
+                            {prod.referencia}
+                          </span>
+                        )}
+                      </div>
+
+                      <h3
+                        onClick={() => setFichaProd(prod)}
+                        className="font-bold text-slate-800 dark:text-white text-sm leading-snug line-clamp-2 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer"
+                      >
+                        {prod.nombre}
+                      </h3>
+
+                      {prod.vehiculos_compatibles && (
+                        <p className="text-[11px] text-indigo-600 dark:text-indigo-300 flex items-center gap-1 truncate">
+                          <Car className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{prod.vehiculos_compatibles}</span>
+                        </p>
+                      )}
+
+                      {specs.length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {specs.slice(0, 2).map((s, i) => (
+                            <span
+                              key={i}
+                              className="text-[10px] px-1.5 py-0.5 rounded bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
+                            >
+                              {s.clave}: <strong>{s.valor}</strong>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-end justify-between gap-2">
+                      <div>
+                        <p className="text-lg font-extrabold text-slate-900 dark:text-white leading-none">
+                          ${precioUsd.toFixed(2)}
+                        </p>
+                        {descBinance > 0 && (
+                          <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400 mt-0.5">
+                            Binance: ${precioBin.toFixed(2)}
+                          </p>
+                        )}
+                        {tasaBcv > 1 && (
+                          <p className="text-[10px] text-slate-500">
+                            Bs {(precioUsd * tasaBcv).toFixed(2)}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setFichaProd(prod)}
+                          className="p-1.5 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 rounded-lg cursor-pointer"
+                          title="Ver Ficha Completa"
+                        >
+                          <Eye className="w-4 h-4" />
+                        </button>
+                        {esAdmin && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setEntradaProd(prod)}
+                              className="p-1.5 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 rounded-lg cursor-pointer"
+                              title="Sumar Entrada de Stock"
+                            >
+                              <ArrowDownToLine className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => iniciarEdicion(prod)}
+                              className="p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
+                              title="Editar Producto"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (confirm(`¿Eliminar "${prod.nombre}" del catálogo?`)) {
+                                  onDesactivarProducto(prod.id);
+                                }
+                              }}
+                              className="p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-lg cursor-pointer"
+                              title="Quitar Producto"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
+      ) : (
+        /* VISTA 2: TABLA COMPACTA */
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 uppercase text-xs">
+                <tr>
+                  <th className="px-4 py-3">Foto</th>
+                  <th className="px-4 py-3">Código / Producto / Vehículos</th>
+                  <th className="px-4 py-3">Marca / Cat. / Medida</th>
+                  <th className="px-4 py-3">Precio</th>
+                  <th className="px-4 py-3">Existencia</th>
+                  <th className="px-4 py-3 text-right">Acciones</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {productosFiltrados.length === 0 ? (
+                  <tr>
+                    <td colSpan="6" className="px-5 py-8 text-center text-slate-400">
+                      No se encontraron productos con estos filtros.
+                    </td>
+                  </tr>
+                ) : (
+                  productosFiltrados.map((prod) => {
+                    const precioUsd = Number(prod.precio);
+                    const precioBinance =
+                      descBinance > 0 ? precioUsd * (1 - descBinance / 100) : precioUsd;
+
+                    return (
+                      <tr
+                        key={prod.id}
+                        className="hover:bg-slate-50 dark:hover:bg-slate-800/50 align-top"
+                      >
+                        <td className="px-4 py-3 whitespace-nowrap">
                           <button
                             type="button"
                             onClick={() => setFichaProd(prod)}
                             className="block cursor-pointer"
-                            title="Abrir ficha del producto"
                           >
                             {prod.foto_url ? (
                               <img
                                 src={prod.foto_url}
                                 alt={prod.nombre}
-                                className="w-12 h-12 rounded-lg object-cover border border-slate-200 dark:border-slate-700 hover:opacity-85 transition"
+                                className="w-12 h-12 rounded-xl object-cover border border-slate-200 dark:border-slate-700"
                               />
                             ) : (
-                              <div className="w-12 h-12 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-400">
+                              <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400">
                                 <ImageIcon className="w-5 h-5" />
                               </div>
                             )}
                           </button>
-                        )}
-                      </td>
+                        </td>
 
-                      {/* Código Interno, Referencia, Nombre, Compatibilidad */}
-                      <td className="px-4 py-3 max-w-md">
-                        {enEdicion ? (
-                          <div className="space-y-1.5">
-                            <div className="grid grid-cols-2 gap-1.5">
-                              <input
-                                type="text"
-                                value={editando.codigo_interno || ''}
-                                onChange={(e) =>
-                                  setEditando({ ...editando, codigo_interno: e.target.value })
-                                }
-                                className="px-2 py-1 bg-white dark:bg-slate-800 border border-indigo-400 rounded text-xs font-mono"
-                                placeholder="Código Interno"
-                              />
-                              <input
-                                type="text"
-                                value={editando.referencia || ''}
-                                onChange={(e) =>
-                                  setEditando({ ...editando, referencia: e.target.value })
-                                }
-                                className="px-2 py-1 bg-white dark:bg-slate-800 border border-indigo-400 rounded text-xs font-mono"
-                                placeholder="Referencia"
-                              />
-                            </div>
-                            <input
-                              type="text"
-                              value={editando.nombre}
-                              onChange={(e) => setEditando({ ...editando, nombre: e.target.value })}
-                              className="px-2 py-1 bg-white dark:bg-slate-800 border border-indigo-400 rounded w-full text-sm font-medium"
-                              placeholder="Nombre"
-                            />
-                            <input
-                              type="text"
-                              value={editando.vehiculos_compatibles || ''}
-                              onChange={(e) =>
-                                setEditando({ ...editando, vehiculos_compatibles: e.target.value })
-                              }
-                              className="px-2 py-1 bg-white dark:bg-slate-800 border border-indigo-400 rounded w-full text-xs"
-                              placeholder="Vehículos compatibles"
-                            />
-                            <input
-                              type="text"
-                              value={editando.descripcion || ''}
-                              onChange={(e) =>
-                                setEditando({ ...editando, descripcion: e.target.value })
-                              }
-                              className="px-2 py-1 bg-white dark:bg-slate-800 border border-indigo-400 rounded w-full text-xs"
-                              placeholder="Especificaciones"
-                            />
-                            <input
-                              type="text"
-                              value={editando.ubicacion || ''}
-                              onChange={(e) =>
-                                setEditando({ ...editando, ubicacion: e.target.value })
-                              }
-                              className="px-2 py-1 bg-white dark:bg-slate-800 border border-indigo-400 rounded w-full text-xs"
-                              placeholder="Ubicación / Estante"
-                            />
+                        <td className="px-4 py-3 max-w-md">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {prod.codigo_interno && (
+                              <span className="font-mono text-[11px] font-bold bg-amber-500/20 text-amber-800 dark:text-amber-300 px-1.5 py-0.5 rounded">
+                                {prod.codigo_interno}
+                              </span>
+                            )}
+                            {prod.referencia && (
+                              <span className="font-mono text-[11px] font-semibold bg-slate-800 dark:bg-slate-700 text-white px-1.5 py-0.5 rounded">
+                                Ref: {prod.referencia}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setFichaProd(prod)}
+                              className="font-semibold text-slate-800 dark:text-slate-100 hover:text-indigo-600 text-left cursor-pointer"
+                            >
+                              {prod.nombre}
+                            </button>
                           </div>
-                        ) : (
-                          <div>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {prod.codigo_interno && (
-                                <span className="font-mono text-[11px] font-bold bg-amber-500/20 text-amber-800 dark:text-amber-300 px-1.5 py-0.5 rounded">
-                                  {prod.codigo_interno}
-                                </span>
-                              )}
-                              {prod.referencia && (
-                                <span className="font-mono text-[11px] font-semibold bg-slate-800 dark:bg-slate-700 text-white px-1.5 py-0.5 rounded">
-                                  Ref: {prod.referencia}
-                                </span>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => setFichaProd(prod)}
-                                className="font-semibold text-slate-800 dark:text-slate-100 hover:text-indigo-600 dark:hover:text-indigo-400 text-left cursor-pointer"
-                              >
-                                {prod.nombre}
-                              </button>
-                            </div>
-                            {prod.vehiculos_compatibles && (
-                              <p className="text-xs text-indigo-700 dark:text-indigo-300 mt-1 flex items-center gap-1">
-                                <Car className="w-3.5 h-3.5 shrink-0" />
-                                <span className="truncate">{prod.vehiculos_compatibles}</span>
-                              </p>
-                            )}
-                            {prod.descripcion && (
-                              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
-                                {prod.descripcion}
-                              </p>
-                            )}
-                            {prod.ubicacion && (
-                              <p className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1">
-                                <MapPin className="w-3 h-3" /> {prod.ubicacion}
-                              </p>
-                            )}
-                          </div>
-                        )}
-                      </td>
+                          {prod.vehiculos_compatibles && (
+                            <p className="text-xs text-indigo-700 dark:text-indigo-300 mt-1 flex items-center gap-1">
+                              <Car className="w-3.5 h-3.5 shrink-0" />
+                              <span className="truncate">{prod.vehiculos_compatibles}</span>
+                            </p>
+                          )}
+                          {prod.ubicacion && (
+                            <p className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1">
+                              <MapPin className="w-3 h-3" /> {prod.ubicacion}
+                            </p>
+                          )}
+                        </td>
 
-                      {/* Marca, Categoría y Unidad */}
-                      <td className="px-4 py-3">
-                        {enEdicion ? (
-                          <div className="space-y-1.5 w-36">
-                            <input
-                              type="text"
-                              value={editando.marca || ''}
-                              onChange={(e) => setEditando({ ...editando, marca: e.target.value })}
-                              className="px-2 py-1 bg-white dark:bg-slate-800 border border-indigo-400 rounded w-full text-xs"
-                              placeholder="Marca"
-                            />
-                            <select
-                              value={editando.categoria || 'Partes Mecánicas'}
-                              onChange={(e) =>
-                                setEditando({ ...editando, categoria: e.target.value })
-                              }
-                              className="px-2 py-1 bg-white dark:bg-slate-800 border border-indigo-400 rounded w-full text-xs"
-                            >
-                              {CATEGORIAS_FIJAS.map((c) => (
-                                <option key={c} value={c}>
-                                  {c}
-                                </option>
-                              ))}
-                            </select>
-                            <select
-                              value={editando.unidad_medida || 'Unidad'}
-                              onChange={(e) =>
-                                setEditando({ ...editando, unidad_medida: e.target.value })
-                              }
-                              className="px-2 py-1 bg-white dark:bg-slate-800 border border-indigo-400 rounded w-full text-xs"
-                            >
-                              {UNIDADES_MEDIDA.map((u) => (
-                                <option key={u} value={u}>
-                                  {u}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        ) : (
+                        <td className="px-4 py-3">
                           <div className="flex flex-col gap-1 items-start">
                             {prod.marca && (
-                              <span className="inline-block bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-semibold text-xs px-2 py-0.5 rounded-md">
+                              <span className="bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-semibold text-xs px-2 py-0.5 rounded-md">
                                 {prod.marca}
                               </span>
                             )}
-                            <span className="inline-block bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs px-2 py-0.5 rounded-md">
+                            <span className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs px-2 py-0.5 rounded-md">
                               {prod.categoria || 'General'}
                             </span>
-                            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                              Pres: <strong>{prod.unidad_medida || 'Unidad'}</strong>
+                            <span className="text-[11px] text-slate-500">
+                              {prod.unidad_medida || 'Unidad'}
                             </span>
                           </div>
-                        )}
-                      </td>
+                        </td>
 
-                      {/* Precio (USD + Binance + BCV) */}
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        {enEdicion ? (
-                          <input
-                            type="number"
-                            step="0.01"
-                            value={editando.precio}
-                            onChange={(e) => setEditando({ ...editando, precio: e.target.value })}
-                            className="px-2 py-1 bg-white dark:bg-slate-800 border border-indigo-400 rounded w-20 text-sm"
-                          />
-                        ) : (
-                          <div>
-                            <p className="font-bold text-slate-800 dark:text-white">
-                              ${precioUsd.toFixed(2)}
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <p className="font-bold text-slate-800 dark:text-white">
+                            ${precioUsd.toFixed(2)}
+                          </p>
+                          {descBinance > 0 && (
+                            <p className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
+                              Bin: ${precioBinance.toFixed(2)}
                             </p>
-                            {descBinance > 0 && (
-                              <p className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
-                                Binance: ${precioBinance.toFixed(2)}
-                              </p>
-                            )}
-                            {tasaBcv > 1 && (
-                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                                Bs {(precioUsd * tasaBcv).toFixed(2)}
-                              </p>
-                            )}
-                          </div>
-                        )}
-                      </td>
-
-                      {/* Existencia + Estado */}
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        <p className="font-bold text-slate-900 dark:text-white">
-                          {prod.stock}{' '}
-                          <span className="text-xs font-normal text-slate-500">
-                            {prod.unidad_medida || 'uds'}
-                          </span>
-                        </p>
-                        <div className="mt-1">
-                          {prod.stock === 0 ? (
-                            <span className="px-2 py-0.5 text-[11px] font-semibold bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 rounded-full">
-                              Agotado
-                            </span>
-                          ) : prod.stock <= prod.stock_minimo ? (
-                            <span className="px-2 py-0.5 text-[11px] font-semibold bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 rounded-full">
-                              Stock bajo
-                            </span>
-                          ) : (
-                            <span className="px-2 py-0.5 text-[11px] font-semibold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 rounded-full">
-                              Disponible
-                            </span>
                           )}
-                        </div>
-                      </td>
+                          {tasaBcv > 1 && (
+                            <p className="text-[11px] text-slate-500">
+                              Bs {(precioUsd * tasaBcv).toFixed(2)}
+                            </p>
+                          )}
+                        </td>
 
-                      {/* Acciones */}
-                      <td className="px-4 py-3 text-right whitespace-nowrap">
-                        {enEdicion ? (
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              onClick={handleGuardarEdicion}
-                              disabled={guardando}
-                              className="p-1.5 bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 rounded-lg cursor-pointer"
-                              title="Guardar cambios"
-                            >
-                              <Check className="w-4 h-4" />
-                            </button>
-                            <button
-                              onClick={cancelarEdicion}
-                              className="p-1.5 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 rounded-lg cursor-pointer"
-                              title="Cancelar"
-                            >
-                              <X className="w-4 h-4" />
-                            </button>
-                          </div>
-                        ) : (
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <p className="font-bold text-slate-900 dark:text-white">
+                            {prod.stock}{' '}
+                            <span className="text-xs font-normal text-slate-500">
+                              {prod.unidad_medida || 'uds'}
+                            </span>
+                          </p>
+                          <span
+                            className={`inline-block mt-1 px-2 py-0.5 text-[11px] font-semibold rounded-full ${
+                              prod.stock === 0
+                                ? 'bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300'
+                                : prod.stock <= prod.stock_minimo
+                                  ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                                  : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                            }`}
+                          >
+                            {prod.stock === 0
+                              ? 'Agotado'
+                              : prod.stock <= prod.stock_minimo
+                                ? 'Stock bajo'
+                                : 'Disponible'}
+                          </span>
+                        </td>
+
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
                             <button
                               onClick={() => setFichaProd(prod)}
                               className="p-1.5 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 rounded-lg cursor-pointer"
-                              title="Ver Ficha Completa"
+                              title="Ficha Técnica"
                             >
                               <Eye className="w-4 h-4" />
                             </button>
@@ -1296,13 +1773,13 @@ export default function Inventario({
                               <>
                                 <button
                                   onClick={() => setEntradaProd(prod)}
-                                  className="inline-flex items-center gap-1 px-2 py-1.5 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-xs font-semibold rounded-lg hover:bg-indigo-100 cursor-pointer"
+                                  className="px-2 py-1.5 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-xs font-semibold rounded-lg cursor-pointer"
                                 >
-                                  <ArrowDownToLine className="w-3.5 h-3.5" />+
+                                  + Stock
                                 </button>
                                 <button
                                   onClick={() => iniciarEdicion(prod)}
-                                  className="p-1.5 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
+                                  className="p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
                                   title="Editar"
                                 >
                                   <Pencil className="w-4 h-4" />
@@ -1321,23 +1798,23 @@ export default function Inventario({
                               </>
                             )}
                           </div>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      )}
 
-      {/* Historial de movimientos (SOLO ADMIN) */}
+      {/* Historial de Movimientos (SOLO ADMIN) */}
       {esAdmin && (
-        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
-            <h3 className="text-base font-semibold text-slate-800 dark:text-slate-100">
-              Últimos Movimientos (Entradas y Salidas)
+            <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">
+              Últimos Movimientos de Almacén
             </h3>
           </div>
           <div className="overflow-x-auto">
@@ -1363,7 +1840,7 @@ export default function Inventario({
                 ) : (
                   movimientos.map((mov) => (
                     <tr key={mov.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                      <td className="px-5 py-2.5 text-slate-500 dark:text-slate-400 text-xs whitespace-nowrap">
+                      <td className="px-5 py-2.5 text-slate-500 text-xs whitespace-nowrap">
                         {new Date(mov.fecha).toLocaleString('es-VE', {
                           day: '2-digit',
                           month: '2-digit',
@@ -1385,20 +1862,17 @@ export default function Inventario({
                       <td className="px-5 py-2.5 font-medium text-slate-800 dark:text-slate-100">
                         {mov.productos?.nombre || 'Producto'}
                       </td>
-                      <td className="px-5 py-2.5 font-bold text-slate-900 dark:text-white">
+                      <td className="px-5 py-2.5 font-bold">
                         {mov.tipo === 'entrada' ? `+${mov.cantidad}` : `-${mov.cantidad}`}
                       </td>
                       <td className="px-5 py-2.5 text-slate-600 dark:text-slate-300">
                         {mov.perfiles?.nombre || 'Usuario'}
                       </td>
-                      <td className="px-5 py-2.5 text-slate-500 dark:text-slate-400">
-                        {mov.motivo}
-                      </td>
+                      <td className="px-5 py-2.5 text-slate-500">{mov.motivo}</td>
                       <td className="px-5 py-2.5 text-right">
                         <button
                           onClick={() => handleBorrarMovimiento(mov)}
                           className="p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-lg cursor-pointer"
-                          title="Eliminar registro"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -1412,17 +1886,17 @@ export default function Inventario({
         </div>
       )}
 
-      {/* Modal: Ficha Técnica Completa del Producto */}
+      {/* Modal: Ficha Técnica Completa */}
       {fichaProd && (
         <div
           onClick={() => setFichaProd(null)}
-          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-2xl w-full overflow-hidden shadow-2xl"
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto shadow-2xl"
           >
-            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800 sticky top-0 bg-white dark:bg-slate-900 z-10">
               <div>
                 <div className="flex flex-wrap items-center gap-1.5 mb-1">
                   {fichaProd.codigo_interno && (
@@ -1454,12 +1928,12 @@ export default function Inventario({
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5 p-5">
-              <div className="bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-center min-h-56 overflow-hidden">
+              <div className="bg-slate-50 dark:bg-slate-950 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center justify-center min-h-60 overflow-hidden">
                 {fichaProd.foto_url ? (
                   <img
                     src={fichaProd.foto_url}
                     alt={fichaProd.nombre}
-                    className="w-full max-h-72 object-contain"
+                    className="w-full max-h-80 object-contain"
                   />
                 ) : (
                   <div className="text-center text-slate-400 p-6">
@@ -1475,7 +1949,7 @@ export default function Inventario({
                     <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
                       Precio Lista ($)
                     </p>
-                    <p className="text-xl font-bold text-emerald-800 dark:text-emerald-200">
+                    <p className="text-xl font-extrabold text-emerald-800 dark:text-emerald-200">
                       ${Number(fichaProd.precio).toFixed(2)}
                     </p>
                     {tasaBcv > 1 && (
@@ -1489,7 +1963,7 @@ export default function Inventario({
                     <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
                       Precio Binance
                     </p>
-                    <p className="text-xl font-bold text-amber-900 dark:text-amber-200">
+                    <p className="text-xl font-extrabold text-amber-900 dark:text-amber-200">
                       $
                       {(
                         Number(fichaProd.precio) *
@@ -1497,31 +1971,26 @@ export default function Inventario({
                       ).toFixed(2)}
                     </p>
                     <p className="text-[11px] text-amber-700 dark:text-amber-400">
-                      {descBinance > 0 ? `-${descBinance}% descuento` : 'Sin descuento activo'}
+                      {descBinance > 0 ? `-${descBinance}% descuento` : 'Precio estándar'}
                     </p>
                   </div>
                 </div>
 
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 space-y-1.5 text-xs">
                   <p>
-                    <strong className="text-slate-600 dark:text-slate-300">Categoría:</strong>{' '}
-                    {fichaProd.categoria || 'General'}
+                    <strong>Categoría:</strong> {fichaProd.categoria || 'General'}
                   </p>
                   <p>
-                    <strong className="text-slate-600 dark:text-slate-300">
-                      Presentación / Medida:
-                    </strong>{' '}
-                    {fichaProd.unidad_medida || 'Unidad'}
+                    <strong>Presentación / Medida:</strong> {fichaProd.unidad_medida || 'Unidad'}
                   </p>
                   <p>
-                    <strong className="text-slate-600 dark:text-slate-300">Existencia actual:</strong>{' '}
+                    <strong>Existencia actual:</strong>{' '}
                     <span className="font-bold">{fichaProd.stock}</span> (mínimo:{' '}
                     {fichaProd.stock_minimo})
                   </p>
                   {fichaProd.ubicacion && (
                     <p>
-                      <strong className="text-slate-600 dark:text-slate-300">Ubicación:</strong>{' '}
-                      {fichaProd.ubicacion}
+                      <strong>Ubicación:</strong> {fichaProd.ubicacion}
                     </p>
                   )}
                 </div>
@@ -1535,9 +2004,26 @@ export default function Inventario({
                   </p>
                 </div>
 
+                {Array.isArray(fichaProd.especificaciones_extra) &&
+                  fichaProd.especificaciones_extra.length > 0 && (
+                    <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                      <div className="px-3 py-1.5 bg-slate-100 dark:bg-slate-800 text-[11px] font-bold uppercase text-slate-600 dark:text-slate-300">
+                        Especificaciones Técnicas
+                      </div>
+                      <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
+                        {fichaProd.especificaciones_extra.map((s, idx) => (
+                          <div key={idx} className="flex justify-between px-3 py-1.5">
+                            <span className="text-slate-500">{s.clave}</span>
+                            <strong className="text-slate-800 dark:text-slate-100">{s.valor}</strong>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                 {fichaProd.descripcion && (
                   <div className="text-xs text-slate-600 dark:text-slate-300">
-                    <p className="font-bold mb-0.5">Especificaciones:</p>
+                    <p className="font-bold mb-0.5">Notas:</p>
                     <p className="leading-relaxed">{fichaProd.descripcion}</p>
                   </div>
                 )}
@@ -1546,6 +2032,285 @@ export default function Inventario({
           </div>
         </div>
       )}
+
+      {/* Modal Amplio de Edición de Producto (SOLO ADMIN) */}
+      {esAdmin && editando && (
+        <div
+          onClick={() => !guardando && cancelarEdicion()}
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleGuardarEdicion}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-3xl w-full max-h-[90vh] overflow-y-auto shadow-2xl p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+              <h3 className="text-lg font-bold text-slate-800 dark:text-white">
+                Editar Producto
+              </h3>
+              <button
+                type="button"
+                onClick={cancelarEdicion}
+                className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Código Interno
+                </label>
+                <input
+                  type="text"
+                  value={editando.codigo_interno || ''}
+                  onChange={(e) => setEditando({ ...editando, codigo_interno: e.target.value })}
+                  className={inputBase}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Nombre *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editando.nombre}
+                  onChange={(e) => setEditando({ ...editando, nombre: e.target.value })}
+                  className={inputBase}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Referencia
+                </label>
+                <input
+                  type="text"
+                  value={editando.referencia || ''}
+                  onChange={(e) => setEditando({ ...editando, referencia: e.target.value })}
+                  className={inputBase}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Categoría
+                </label>
+                <select
+                  value={editando.categoria || ''}
+                  onChange={(e) => setEditando({ ...editando, categoria: e.target.value })}
+                  className={inputBase}
+                >
+                  {categoriasLista.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Marca
+                </label>
+                <select
+                  value={editando.marca || ''}
+                  onChange={(e) => setEditando({ ...editando, marca: e.target.value })}
+                  className={inputBase}
+                >
+                  <option value="">-- Sin marca --</option>
+                  {marcasLista.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Medida
+                </label>
+                <select
+                  value={editando.unidad_medida || 'Unidad'}
+                  onChange={(e) => setEditando({ ...editando, unidad_medida: e.target.value })}
+                  className={inputBase}
+                >
+                  {unidadesLista.map((u) => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Precio ($) *
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  value={editando.precio}
+                  onChange={(e) => setEditando({ ...editando, precio: e.target.value })}
+                  className={inputBase}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Stock Mínimo
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  value={editando.stock_minimo}
+                  onChange={(e) => setEditando({ ...editando, stock_minimo: e.target.value })}
+                  className={inputBase}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Ubicación
+                </label>
+                <input
+                  type="text"
+                  value={editando.ubicacion || ''}
+                  onChange={(e) => setEditando({ ...editando, ubicacion: e.target.value })}
+                  className={inputBase}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Vehículos Compatibles
+                </label>
+                <input
+                  type="text"
+                  value={editando.vehiculos_compatibles || ''}
+                  onChange={(e) =>
+                    setEditando({ ...editando, vehiculos_compatibles: e.target.value })
+                  }
+                  className={inputBase}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Descripción
+                </label>
+                <input
+                  type="text"
+                  value={editando.descripcion || ''}
+                  onChange={(e) => setEditando({ ...editando, descripcion: e.target.value })}
+                  className={inputBase}
+                />
+              </div>
+            </div>
+
+            {/* Foto en edición */}
+            <div className="flex items-center gap-4 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800">
+              {editPreviewFoto ? (
+                <img
+                  src={editPreviewFoto}
+                  alt={editando.nombre}
+                  className="w-16 h-16 rounded-xl object-cover border border-slate-300"
+                />
+              ) : (
+                <div className="w-16 h-16 rounded-xl bg-slate-200 dark:bg-slate-800 flex items-center justify-center text-slate-400">
+                  <ImageIcon className="w-6 h-6" />
+                </div>
+              )}
+              <label className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl cursor-pointer">
+                Cambiar Fotografía
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => handleSeleccionarFoto(e, true)}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            {/* Especificaciones extra en edición */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                  Especificaciones Extra
+                </span>
+                <button
+                  type="button"
+                  onClick={() => addSpec(true, '')}
+                  className="px-2.5 py-1 bg-indigo-600 text-white text-xs font-bold rounded-lg cursor-pointer"
+                >
+                  + Añadir característica
+                </button>
+              </div>
+              {(editando.especificaciones_extra || []).map((spec, idx) => (
+                <div key={idx} className="flex gap-2 items-center">
+                  <input
+                    type="text"
+                    placeholder="Característica"
+                    value={spec.clave}
+                    onChange={(e) => updateSpec(true, idx, 'clave', e.target.value)}
+                    className="w-2/5 px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Valor"
+                    value={spec.valor}
+                    onChange={(e) => updateSpec(true, idx, 'valor', e.target.value)}
+                    className="flex-1 px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => removeSpec(true, idx)}
+                    className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                disabled={guardando}
+                onClick={cancelarEdicion}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-xl cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={guardando}
+                className="px-5 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 rounded-xl cursor-pointer"
+              >
+                {guardando ? 'Guardando...' : 'Guardar Cambios'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Importador Inteligente Excel / PDF + Fotos */}
+      <ImportadorCatalogo
+        abierto={mostrarImportador}
+        onCerrar={(msgExito) => {
+          setMostrarImportador(false);
+          if (typeof msgExito === 'string' && msgExito) {
+            mostrarAviso('ok', msgExito);
+          }
+        }}
+        categorias={categoriasLista}
+        unidades={unidadesLista}
+        onImportarLote={onImportarProductosMasivo}
+      />
     </div>
   );
 }

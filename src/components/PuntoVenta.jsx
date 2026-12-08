@@ -1,7 +1,8 @@
 import { useState, useMemo } from 'react';
 import {
   Search, ShoppingCart, Plus, Minus, Trash2, CheckCircle2, AlertCircle,
-  Image as ImageIcon, X, FileText, Send, ShieldAlert, Car, CheckCheck, Percent,
+  Image as ImageIcon, X, FileText, Send, ShieldAlert, Car, CheckCheck,
+  Percent, Printer,
 } from 'lucide-react';
 import { imprimirDocumento } from '../lib/documentosPrint';
 
@@ -21,10 +22,9 @@ export default function PuntoVenta({
   const [filtroCategoria, setFiltroCategoria] = useState('todas');
   const [carrito, setCarrito] = useState([]);
 
-  // Configuración del documento / pedido
-  const [tipoDocumento, setTipoDocumento] = useState('pedido'); // pedido | presupuesto
+  const [tipoDocumento, setTipoDocumento] = useState('pedido');
   const [clienteId, setClienteId] = useState('');
-  const [condicionPago, setCondicionPago] = useState('contado'); // contado | credito
+  const [condicionPago, setCondicionPago] = useState('contado');
   const [diasCredito, setDiasCredito] = useState('15');
   const [metodoPago, setMetodoPago] = useState('Efectivo ($)');
   const [descuentoAdicional, setDescuentoAdicional] = useState('0');
@@ -52,21 +52,24 @@ export default function PuntoVenta({
     ];
   }, [metodosPago]);
 
-  const metodoSeleccionadoObj = useMemo(() => {
-    return metodosActivos.find((m) => m.nombre === metodoPago) || metodosActivos[0];
-  }, [metodosActivos, metodoPago]);
+  const metodoSeleccionadoObj = useMemo(
+    () => metodosActivos.find((m) => m.nombre === metodoPago) || metodosActivos[0],
+    [metodosActivos, metodoPago]
+  );
 
-  const marcasDisponibles = useMemo(() => {
-    return [...new Set(productos.map((p) => (p.marca || '').trim()).filter(Boolean))].sort((a, b) =>
-      a.localeCompare(b)
-    );
-  }, [productos]);
+  const marcasDisponibles = useMemo(
+    () =>
+      [...new Set(productos.map((p) => (p.marca || '').trim()).filter(Boolean))].sort((a, b) =>
+        a.localeCompare(b)
+      ),
+    [productos]
+  );
 
-  const categoriasDisponibles = useMemo(() => {
-    return [...new Set(productos.map((p) => (p.categoria || '').trim()).filter(Boolean))].sort();
-  }, [productos]);
+  const categoriasDisponibles = useMemo(
+    () => [...new Set(productos.map((p) => (p.categoria || '').trim()).filter(Boolean))].sort(),
+    [productos]
+  );
 
-  // Cliente seleccionado y verificación en tiempo real de su estado de crédito
   const clienteObj = useMemo(
     () => (clientes || []).find((c) => String(c.id) === String(clienteId)) || null,
     [clientes, clienteId]
@@ -111,6 +114,11 @@ export default function PuntoVenta({
 
   const q = busqueda.trim().toLowerCase();
   const productosFiltrados = productos.filter((p) => {
+    const specsTxt = (Array.isArray(p.especificaciones_extra) ? p.especificaciones_extra : [])
+      .map((s) => `${s.clave || ''} ${s.valor || ''}`)
+      .join(' ')
+      .toLowerCase();
+
     const coincideTexto =
       !q ||
       p.nombre.toLowerCase().includes(q) ||
@@ -119,7 +127,8 @@ export default function PuntoVenta({
       (p.marca || '').toLowerCase().includes(q) ||
       (p.categoria || '').toLowerCase().includes(q) ||
       (p.vehiculos_compatibles || '').toLowerCase().includes(q) ||
-      (p.descripcion || '').toLowerCase().includes(q);
+      (p.descripcion || '').toLowerCase().includes(q) ||
+      specsTxt.includes(q);
 
     if (!coincideTexto) return false;
     if (filtroMarca !== 'todas' && (p.marca || '').trim() !== filtroMarca) return false;
@@ -156,7 +165,6 @@ export default function PuntoVenta({
     );
   };
 
-  // Cálculos exactos (misma fórmula que la función RPC en PostgreSQL)
   const subtotalCarrito = carrito.reduce(
     (acc, item) => acc + Number(item.producto.precio) * item.cantidad,
     0
@@ -167,7 +175,6 @@ export default function PuntoVenta({
   const descuentoTotal = Number(((subtotalCarrito * pctTotal) / 100).toFixed(2));
   const totalFinal = Math.max(0, Number((subtotalCarrito - descuentoTotal).toFixed(2)));
 
-  // Verificar bloqueo de crédito para el pedido actual
   const bloqueoCredito = useMemo(() => {
     if (condicionPago !== 'credito') return null;
     if (!clienteObj) return 'Selecciona un cliente para emitir ventas a crédito.';
@@ -238,13 +245,13 @@ export default function PuntoVenta({
   };
 
   const inputBase =
-    'w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500';
+    'w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500';
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 animate-fade-in">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h2 className="text-2xl font-bold text-slate-800 dark:text-slate-100">
+          <h2 className="text-2xl font-extrabold text-slate-800 dark:text-white tracking-tight">
             Nuevo Pedido / Presupuesto
           </h2>
           <p className="text-sm text-slate-500 dark:text-slate-400">
@@ -256,14 +263,13 @@ export default function PuntoVenta({
           </p>
         </div>
 
-        {/* Selector rápido Pedido vs Presupuesto */}
-        <div className="inline-flex rounded-xl bg-white dark:bg-slate-900 p-1 border border-slate-200 dark:border-slate-800 shadow-xs self-start">
+        <div className="inline-flex rounded-2xl bg-white dark:bg-slate-900 p-1 border border-slate-200 dark:border-slate-800 shadow-xs self-start">
           <button
             type="button"
             onClick={() => setTipoDocumento('pedido')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
               !esPresupuesto
-                ? 'bg-indigo-600 text-white'
+                ? 'bg-indigo-600 text-white shadow-xs'
                 : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
           >
@@ -272,9 +278,9 @@ export default function PuntoVenta({
           <button
             type="button"
             onClick={() => setTipoDocumento('presupuesto')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
               esPresupuesto
-                ? 'bg-amber-500 text-slate-950'
+                ? 'bg-amber-500 text-slate-950 shadow-xs'
                 : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
             }`}
           >
@@ -285,7 +291,7 @@ export default function PuntoVenta({
 
       {mensaje.texto && (
         <div
-          className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-xl text-sm font-medium border ${
+          className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-2xl text-sm font-medium border ${
             mensaje.tipo === 'ok'
               ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-300'
               : 'bg-red-50 dark:bg-red-950/50 border-red-200 dark:border-red-900 text-red-800 dark:text-red-300'
@@ -300,21 +306,21 @@ export default function PuntoVenta({
             <span>{mensaje.texto}</span>
           </div>
           {mensaje.tipo === 'ok' && (
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               {mensaje.ventaCreada && (
                 <button
                   type="button"
                   onClick={() => imprimirDocumento({ venta: mensaje.ventaCreada, config })}
-                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl cursor-pointer"
                 >
-                  Imprimir PDF
+                  <Printer className="w-3.5 h-3.5" /> Imprimir PDF
                 </button>
               )}
               {onIrAPedidos && (
                 <button
                   type="button"
                   onClick={onIrAPedidos}
-                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold rounded-lg cursor-pointer"
+                  className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold rounded-xl cursor-pointer"
                 >
                   Ver Cola / Docs
                 </button>
@@ -325,14 +331,13 @@ export default function PuntoVenta({
       )}
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-        {/* Catálogo de Repuestos */}
         <div className="xl:col-span-2 space-y-4">
           <div className="flex flex-col sm:flex-row gap-2.5">
             <div className="relative flex-1">
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
               <input
                 type="text"
-                placeholder="Buscar por código, nombre, referencia, marca o vehículo compatible..."
+                placeholder="Buscar por código, nombre, referencia, marca, vehículo o especificación..."
                 value={busqueda}
                 onChange={(e) => setBusqueda(e.target.value)}
                 className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -342,7 +347,7 @@ export default function PuntoVenta({
             <select
               value={filtroCategoria}
               onChange={(e) => setFiltroCategoria(e.target.value)}
-              className="px-3 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 sm:w-44"
+              className="px-3 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 sm:w-44"
             >
               <option value="todas">Todas las categorías</option>
               {categoriasDisponibles.map((c) => (
@@ -355,7 +360,7 @@ export default function PuntoVenta({
             <select
               value={filtroMarca}
               onChange={(e) => setFiltroMarca(e.target.value)}
-              className="px-3 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-medium text-slate-700 dark:text-slate-200 sm:w-40"
+              className="px-3 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 sm:w-40"
             >
               <option value="todas">Todas las marcas</option>
               {marcasDisponibles.map((m) => (
@@ -367,7 +372,7 @@ export default function PuntoVenta({
           </div>
 
           {productosFiltrados.length === 0 ? (
-            <div className="bg-white dark:bg-slate-900 p-8 rounded-xl border border-slate-200 dark:border-slate-800 text-center text-sm text-slate-400">
+            <div className="bg-white dark:bg-slate-900 p-10 rounded-2xl border border-slate-200 dark:border-slate-800 text-center text-sm text-slate-400">
               No se encontraron repuestos con ese criterio.
             </div>
           ) : (
@@ -379,11 +384,14 @@ export default function PuntoVenta({
                 const precioUsd = Number(prod.precio);
                 const precioBin =
                   descBinanceRef > 0 ? precioUsd * (1 - descBinanceRef / 100) : precioUsd;
+                const specs = Array.isArray(prod.especificaciones_extra)
+                  ? prod.especificaciones_extra
+                  : [];
 
                 return (
                   <div
                     key={prod.id}
-                    className={`bg-white dark:bg-slate-900 p-4 rounded-xl border transition flex flex-col justify-between ${
+                    className={`bg-white dark:bg-slate-900 p-4 rounded-2xl border transition flex flex-col justify-between shadow-xs hover:shadow-md ${
                       agotado && !esPresupuesto
                         ? 'border-red-200 dark:border-red-900/60 opacity-70'
                         : 'border-slate-200 dark:border-slate-800 hover:border-indigo-400 dark:hover:border-indigo-600'
@@ -400,11 +408,11 @@ export default function PuntoVenta({
                           <img
                             src={prod.foto_url}
                             alt={prod.nombre}
-                            className="w-16 h-16 rounded-lg object-cover border border-slate-200 dark:border-slate-700 hover:opacity-85 transition"
+                            className="w-16 h-16 rounded-xl object-cover border border-slate-200 dark:border-slate-700 hover:opacity-85 transition"
                           />
                         </button>
                       ) : (
-                        <div className="w-16 h-16 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-400 shrink-0">
+                        <div className="w-16 h-16 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-400 shrink-0">
                           <ImageIcon className="w-6 h-6" />
                         </div>
                       )}
@@ -423,24 +431,24 @@ export default function PuntoVenta({
                               </span>
                             )}
                             {prod.marca && (
-                              <span className="text-[10px] font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 px-1.5 py-0.5 rounded-full">
+                              <span className="text-[10px] font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 px-1.5 py-0.5 rounded-full">
                                 {prod.marca}
                               </span>
                             )}
                           </div>
                           <div className="text-right shrink-0">
-                            <p className="text-base font-bold text-slate-900 dark:text-white leading-none">
+                            <p className="text-base font-extrabold text-slate-900 dark:text-white leading-none">
                               ${precioUsd.toFixed(2)}
                             </p>
                             {descBinanceRef > 0 && (
-                              <p className="text-[10px] font-semibold text-amber-600 dark:text-amber-400 mt-0.5">
+                              <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400 mt-0.5">
                                 Bin: ${precioBin.toFixed(2)}
                               </p>
                             )}
                           </div>
                         </div>
 
-                        <h3 className="font-semibold text-slate-800 dark:text-slate-100 text-sm mt-1 leading-snug">
+                        <h3 className="font-bold text-slate-800 dark:text-white text-sm mt-1 leading-snug">
                           {prod.nombre}
                         </h3>
 
@@ -450,17 +458,30 @@ export default function PuntoVenta({
                             <span className="truncate">{prod.vehiculos_compatibles}</span>
                           </p>
                         )}
+
+                        {specs.length > 0 && (
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {specs.slice(0, 2).map((s, idx) => (
+                              <span
+                                key={idx}
+                                className="text-[10px] px-1.5 py-0.5 rounded bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
+                              >
+                                {s.clave}: <strong>{s.valor}</strong>
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </div>
 
                     <div className="flex items-center justify-between mt-3 pt-3 border-t border-slate-100 dark:border-slate-800">
                       {agotado ? (
-                        <span className="text-xs font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/50 px-2.5 py-1 rounded-md">
+                        <span className="text-xs font-semibold text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/50 px-2.5 py-1 rounded-lg">
                           {esPresupuesto ? 'Stock: 0 (Cotizable)' : 'Agotado'}
                         </span>
                       ) : (
                         <span
-                          className={`text-xs font-medium px-2.5 py-1 rounded-md ${
+                          className={`text-xs font-semibold px-2.5 py-1 rounded-lg ${
                             prod.stock <= prod.stock_minimo
                               ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
                               : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
@@ -474,10 +495,10 @@ export default function PuntoVenta({
                         type="button"
                         onClick={() => agregarAlCarrito(prod)}
                         disabled={!esPresupuesto && disponible <= 0}
-                        className="flex items-center gap-1 px-3 py-1.5 bg-indigo-600 text-white text-xs font-medium rounded-lg hover:bg-indigo-700 disabled:bg-slate-300 dark:disabled:bg-slate-700 disabled:cursor-not-allowed cursor-pointer"
+                        className="flex items-center gap-1 px-3 py-1.5 bg-indigo-600 text-white text-xs font-bold rounded-xl hover:bg-indigo-700 disabled:bg-slate-300 dark:disabled:bg-slate-700 disabled:cursor-not-allowed cursor-pointer transition"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        Agregar
+                        {enCarrito > 0 ? `En ticket (${enCarrito})` : 'Agregar'}
                       </button>
                     </div>
                   </div>
@@ -487,8 +508,7 @@ export default function PuntoVenta({
           )}
         </div>
 
-        {/* Panel derecho: Configuración del Pedido / Presupuesto + Carrito */}
-        <div className="bg-white dark:bg-slate-900 p-5 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm h-fit sticky top-4 space-y-4">
+        <div className="bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm h-fit sticky top-20 space-y-4">
           <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
             <div className="flex items-center gap-2">
               {esPresupuesto ? (
@@ -496,16 +516,15 @@ export default function PuntoVenta({
               ) : (
                 <ShoppingCart className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
               )}
-              <h3 className="font-semibold text-slate-800 dark:text-slate-100">
+              <h3 className="font-bold text-slate-800 dark:text-white">
                 {esPresupuesto ? 'Armar Presupuesto' : 'Armar Pedido'}
               </h3>
             </div>
-            <span className="text-xs font-semibold text-slate-400">
+            <span className="text-xs font-bold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
               {carrito.reduce((a, b) => a + b.cantidad, 0)} art.
             </span>
           </div>
 
-          {/* Selección de Cliente */}
           <div className="space-y-1.5">
             <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
               Cliente asignado {condicionPago === 'credito' ? '*' : '(Recomendado)'}
@@ -524,21 +543,26 @@ export default function PuntoVenta({
             </select>
 
             {clienteObj && estadoCreditoCliente && (
-              <div className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300">
+              <div className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300">
                 <span>
                   Límite: <strong>${estadoCreditoCliente.limite.toFixed(2)}</strong>
                 </span>
                 <span>
-                  Debe: <strong className="text-rose-600 dark:text-rose-400">${estadoCreditoCliente.deuda.toFixed(2)}</strong>
+                  Debe:{' '}
+                  <strong className="text-rose-600 dark:text-rose-400">
+                    ${estadoCreditoCliente.deuda.toFixed(2)}
+                  </strong>
                 </span>
                 <span>
-                  Disp: <strong className="text-emerald-600 dark:text-emerald-400">${estadoCreditoCliente.disponible.toFixed(2)}</strong>
+                  Disp:{' '}
+                  <strong className="text-emerald-600 dark:text-emerald-400">
+                    ${estadoCreditoCliente.disponible.toFixed(2)}
+                  </strong>
                 </span>
               </div>
             )}
           </div>
 
-          {/* Condición de Pago y Plazo */}
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
@@ -557,7 +581,7 @@ export default function PuntoVenta({
             {condicionPago === 'credito' ? (
               <div>
                 <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Límite de pago (días)
+                  Plazo (días)
                 </label>
                 <input
                   type="number"
@@ -585,7 +609,6 @@ export default function PuntoVenta({
             )}
           </div>
 
-          {/* Alerta de Crédito Bloqueado */}
           {bloqueoCredito && (
             <div className="flex items-start gap-2 p-2.5 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs">
               <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
@@ -593,7 +616,6 @@ export default function PuntoVenta({
             </div>
           )}
 
-          {/* Método de Pago y Descuento Adicional */}
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
@@ -631,7 +653,6 @@ export default function PuntoVenta({
             </div>
           </div>
 
-          {/* Carrito de items */}
           <div className="border-t border-b border-slate-200 dark:border-slate-800 py-2">
             {carrito.length === 0 ? (
               <p className="text-xs text-slate-400 text-center py-5">
@@ -642,7 +663,7 @@ export default function PuntoVenta({
                 {carrito.map(({ producto, cantidad }) => (
                   <div key={producto.id} className="py-2 flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                      <p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
                         {producto.nombre}
                       </p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -656,7 +677,7 @@ export default function PuntoVenta({
                       <button
                         type="button"
                         onClick={() => ajustarCantidad(producto.id, -1)}
-                        className="p-1 bg-slate-100 dark:bg-slate-800 rounded hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                        className="p-1 bg-slate-100 dark:bg-slate-800 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
                       >
                         <Minus className="w-3 h-3" />
                       </button>
@@ -665,14 +686,14 @@ export default function PuntoVenta({
                         type="button"
                         onClick={() => ajustarCantidad(producto.id, 1)}
                         disabled={!esPresupuesto && cantidad >= producto.stock}
-                        className="p-1 bg-slate-100 dark:bg-slate-800 rounded hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
+                        className="p-1 bg-slate-100 dark:bg-slate-800 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
                       >
                         <Plus className="w-3 h-3" />
                       </button>
                       <button
                         type="button"
                         onClick={() => ajustarCantidad(producto.id, -cantidad)}
-                        className="p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 rounded cursor-pointer"
+                        className="p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-lg cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -683,18 +704,14 @@ export default function PuntoVenta({
             )}
           </div>
 
-          {/* Observaciones */}
-          <div>
-            <input
-              type="text"
-              placeholder="Observaciones / Nota de despacho (opcional)..."
-              value={observaciones}
-              onChange={(e) => setObservaciones(e.target.value)}
-              className={inputBase}
-            />
-          </div>
+          <input
+            type="text"
+            placeholder="Observaciones / Nota de despacho (opcional)..."
+            value={observaciones}
+            onChange={(e) => setObservaciones(e.target.value)}
+            className={inputBase}
+          />
 
-          {/* Opción solo Admin: Aprobar y emitir Nota de Entrega al instante */}
           {esAdmin && !esPresupuesto && (
             <label className="flex items-center gap-2 p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900 cursor-pointer">
               <input
@@ -703,13 +720,12 @@ export default function PuntoVenta({
                 onChange={(e) => setAprobarInmediato(e.target.checked)}
                 className="accent-indigo-600"
               />
-              <span className="text-xs text-indigo-900 dark:text-indigo-200 font-medium">
+              <span className="text-xs text-indigo-900 dark:text-indigo-200 font-semibold">
                 Aprobar al instante (descuenta stock y emite Nota de Entrega)
               </span>
             </label>
           )}
 
-          {/* Totales */}
           <div className="space-y-1.5 text-xs">
             <div className="flex justify-between text-slate-600 dark:text-slate-300">
               <span>Subtotal</span>
@@ -727,7 +743,7 @@ export default function PuntoVenta({
                 <span>-${((subtotalCarrito * descAdicPct) / 100).toFixed(2)}</span>
               </div>
             )}
-            <div className="flex justify-between items-center text-base font-bold text-slate-900 dark:text-white pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div className="flex justify-between items-center text-base font-extrabold text-slate-900 dark:text-white pt-2 border-t border-slate-200 dark:border-slate-800">
               <span>Total</span>
               <span className="text-emerald-600 dark:text-emerald-400">
                 ${totalFinal.toFixed(2)}
@@ -749,7 +765,7 @@ export default function PuntoVenta({
               procesando ||
               (!esPresupuesto && !esAdmin && Boolean(bloqueoCredito))
             }
-            className={`w-full py-2.5 font-bold text-sm rounded-xl transition cursor-pointer flex items-center justify-center gap-2 disabled:bg-slate-300 dark:disabled:bg-slate-700 disabled:text-slate-500 disabled:cursor-not-allowed ${
+            className={`w-full py-2.5 font-extrabold text-sm rounded-xl shadow-sm transition cursor-pointer flex items-center justify-center gap-2 disabled:bg-slate-300 dark:disabled:bg-slate-700 disabled:text-slate-500 disabled:cursor-not-allowed ${
               esPresupuesto
                 ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
                 : esAdmin && aprobarInmediato
@@ -777,11 +793,10 @@ export default function PuntoVenta({
         </div>
       </div>
 
-      {/* Modal foto ampliada */}
       {fotoAmpliada && (
         <div
           onClick={() => setFotoAmpliada(null)}
-          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}

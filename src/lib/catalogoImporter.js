@@ -114,7 +114,6 @@ export function detectarCategoriaPorTexto(texto, categoriasDisponibles = [], cod
     if (exacta) return exacta;
   }
 
-  // Prefijo AC... o palabras de accesorios
   if (
     /^AC\d/.test(cod) ||
     /\b(accesorio|alfombra|alarma|tapete|weather|forro|plumilla|limpiaparabrisas|ambientador|emblema|antena|espejo|retrovisor|funda|portaplaca|tapa valvula|cinta|calcomania|manilla|parabrisas)\b/.test(
@@ -277,7 +276,9 @@ async function extraerImagenesDeXlsx(arrayBuffer, onProgreso) {
     }
 
     if (drawingPath && zip.file(drawingPath)) {
-      if (onProgreso) onProgreso({ texto: 'Extrayendo fotos incrustadas del Excel...', actual: 50, total: 100 });
+      if (onProgreso) {
+        onProgreso({ texto: 'Extrayendo fotos incrustadas del Excel...', actual: 50, total: 100 });
+      }
       const drawingParts = drawingPath.split('/');
       const drawingFileName = drawingParts.pop();
       const drawingRelPath = `${drawingParts.join('/')}/_rels/${drawingFileName}.rels`;
@@ -369,7 +370,9 @@ async function extraerImagenesDeXlsx(arrayBuffer, onProgreso) {
 }
 
 export async function analizarCatalogoExcel(file, categoriasDisponibles = [], onProgreso) {
-  if (onProgreso) onProgreso({ texto: 'Leyendo hojas del archivo Excel...', actual: 20, total: 100 });
+  if (onProgreso) {
+    onProgreso({ texto: 'Leyendo hojas del archivo Excel...', actual: 20, total: 100 });
+  }
   const buffer = await file.arrayBuffer();
   const wb = XLSX.read(buffer, { type: 'array' });
   const nombreHoja = wb.SheetNames[0];
@@ -522,13 +525,28 @@ export function construirProductosDesdeFilas(filasCrudas, mapeo, categoriasDispo
 }
 
 // ============================================================================
-// PDF: INSPECCIÓN RÁPIDA + EXTRACCIÓN COMPLETA SIN LÍMITE DE 35 PÁGINAS
+// PDF: CIERRE SEGURO, INSPECCIÓN Y EXTRACCIÓN SIN LÍMITE DE PÁGINAS
 // ============================================================================
+async function cerrarPdfSeguro(pdf, loadingTask) {
+  try {
+    if (pdf && typeof pdf.destroy === 'function') {
+      await pdf.destroy();
+    } else if (loadingTask && typeof loadingTask.destroy === 'function') {
+      await loadingTask.destroy();
+    } else if (pdf && typeof pdf.cleanup === 'function') {
+      await pdf.cleanup();
+    }
+  } catch {
+    // ignorar error al liberar recursos del PDF
+  }
+}
+
 export async function inspeccionarPdf(file) {
   const buffer = await file.arrayBuffer();
-  const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
+  const loadingTask = pdfjsLib.getDocument({ data: buffer });
+  const pdf = await loadingTask.promise;
   const numPages = pdf.numPages;
-  await pdf.destroy();
+  await cerrarPdfSeguro(pdf, loadingTask);
   return { numPages };
 }
 
@@ -625,7 +643,6 @@ function calcularSolapamiento(a, b) {
   return inter / Math.min(areaA, areaB);
 }
 
-// Extrae las cajas de imágenes (incluyendo Form XObjects) en coordenadas exactas del canvas
 async function extraerImagenesDePaginaPdf(pagina, viewport, offCanvas, pageNum) {
   const opList = await pagina.getOperatorList();
   const OPS = pdfjsLib.OPS;
@@ -671,7 +688,6 @@ async function extraerImagenesDePaginaPdf(pagina, viewport, offCanvas, pageNum) 
       const w = maxX - minX;
       const h = maxY - minY;
 
-      // Descartar íconos diminutos, líneas finas y fondos de página completa
       if (w < 34 || h < 34) continue;
       if (w > viewport.width * 0.78 && h > viewport.height * 0.78) continue;
       const ratio = w / h;
@@ -688,10 +704,8 @@ async function extraerImagenesDePaginaPdf(pagina, viewport, offCanvas, pageNum) 
         yCenter: (minY + maxY) / 2,
       };
 
-      // Deduplicar imágenes superpuestas (ej: imagen + máscara en la misma posición)
       const duplicada = cajas.find((c) => calcularSolapamiento(c, nuevaCaja) > 0.65);
       if (duplicada) {
-        // Conservar la caja ligeramente más grande
         if (w * h > duplicada.w * duplicada.h) {
           Object.assign(duplicada, nuevaCaja);
         }
@@ -786,7 +800,6 @@ function agruparItemsEnLineas(items, toleranciaY = 9) {
 }
 
 function extraerPrecioInteligente(texto) {
-  // 1. Precio explícito con $ o USD
   const mMoneda =
     texto.match(/(?:\$|US\$|USD\s*)\s*(\d{1,5}(?:[.,]\d{1,2})?)/i) ||
     texto.match(/(\d{1,5}(?:[.,]\d{1,2})?)\s*(?:\$|USD)/i);
@@ -794,13 +807,11 @@ function extraerPrecioInteligente(texto) {
     return { precio: limpiarNumero(mMoneda[1]), fragmento: mMoneda[0] };
   }
 
-  // 2. Números al final del texto tipo "24,5 35" o "12,50" (evitando medidas y años)
   const sinMedidas = texto.replace(
     /\b\d+(?:[.,]\d+)?\s*(?:mm|cm|m|ml|lt|lts|l|v|w|a|kg|g|oz|hp|cc|pulg|")\b/gi,
     ' '
   );
 
-  // Par de precios al final (ej: costo/mayor + pvp: "24,5 35" -> pvp 35)
   const mParFinal = sinMedidas.match(/(\d{1,4}[.,]\d{1,2})\s+(\d{1,4}(?:[.,]\d{1,2})?)\s*$/);
   if (mParFinal) {
     const n1 = limpiarNumero(mParFinal[1]);
@@ -813,7 +824,6 @@ function extraerPrecioInteligente(texto) {
     }
   }
 
-  // Un solo número decimal con 1 o 2 decimales (ej: 14,50 o 24,5)
   const decimales = [...sinMedidas.matchAll(/\b(\d{1,4}[.,]\d{1,2})\b/g)];
   for (let i = decimales.length - 1; i >= 0; i--) {
     const num = limpiarNumero(decimales[i][1]);
@@ -829,11 +839,9 @@ function parsearTextoProductoPdf(texto, categoriasDisponibles, categoriaPagina =
   const limpio = String(texto || '').replace(/\s+/g, ' ').trim();
   if (!limpio || limpio.length < 3) return null;
 
-  // Código interno típico de catálogos (ej: AC001-005, REP-001, 12345-ABC)
   const mCod = limpio.match(/\b([A-Z]{2,5}\d{2,5}[-./]\d{2,5}[A-Z0-9]*|[A-Z]{1,4}-\d{2,6}[A-Z0-9-]*)\b/);
   const codigo = mCod ? mCod[1].toUpperCase() : '';
 
-  // Referencia secundaria si existe otro código alfanumérico (ej: CA001, BKR6EIX)
   let textoSinCod = mCod ? limpio.replace(mCod[0], ' ') : limpio;
   const mRef = textoSinCod.match(/\b([A-Z]{1,4}\d{3,6}[A-Z0-9-]*|\d{3,6}-[A-Z0-9]{2,6})\b/);
   const referencia = mRef ? mRef[1].toUpperCase() : codigo;
@@ -880,10 +888,12 @@ export async function analizarCatalogoPdf(
 
   if (onProgreso) onProgreso({ texto: 'Abriendo catálogo PDF...', actual: 0, total: 1 });
   const buffer = await file.arrayBuffer();
-  const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
+  const loadingTask = pdfjsLib.getDocument({ data: buffer });
+  const pdf = await loadingTask.promise;
 
-  const inicio = Math.max(1, Math.min(pdf.numPages, Number(paginaInicio) || 1));
-  const fin = Math.max(inicio, Math.min(pdf.numPages, Number(paginaFin) || pdf.numPages));
+  const totalPaginasPdf = pdf.numPages;
+  const inicio = Math.max(1, Math.min(totalPaginasPdf, Number(paginaInicio) || 1));
+  const fin = Math.max(inicio, Math.min(totalPaginasPdf, Number(paginaFin) || totalPaginasPdf));
   const totalPaginasRango = fin - inicio + 1;
 
   const productos = [];
@@ -921,7 +931,6 @@ export async function analizarCatalogoPdf(
 
         const itemsTexto = extraerItemsTextoCanvas(textContent, viewport);
 
-        // Detectar posible título de categoría en la parte superior de la página
         const textoEncabezado = itemsTexto
           .filter((it) => it.y < viewport.height * 0.11)
           .map((it) => it.str)
@@ -930,14 +939,10 @@ export async function analizarCatalogoPdf(
         const esCuadricula = esLayoutCuadricula(imagenesPag);
 
         if (esCuadricula && imagenesPag.length > 0) {
-          // ==================================================================
-          // MODO CUADRÍCULA: asignar cada texto a su tarjeta/foto más cercana
-          // ==================================================================
           const textosPorTarjeta = imagenesPag.map(() => []);
           const minYImagenes = Math.min(...imagenesPag.map((im) => im.minY));
 
           for (const it of itemsTexto) {
-            // Saltar cabecera superior de página (logo / título / número de página)
             if (it.y < minYImagenes - 48) continue;
             if (it.y > viewport.height * 0.95 && /^\d{1,4}$/.test(it.str)) continue;
 
@@ -949,7 +954,6 @@ export async function analizarCatalogoPdf(
               const dx = it.x - img.xCenter;
               const dy = it.y - img.yCenter;
 
-              // Preferir texto debajo o a la derecha de la foto (layout estándar de catálogos)
               const pesoY = dy >= -img.h * 0.6 ? 1.0 : 2.6;
               const pesoX = Math.abs(dx) <= img.w * 0.75 ? 0.8 : 1.7;
               const score = Math.hypot(dx * pesoX, dy * pesoY);
@@ -1007,9 +1011,6 @@ export async function analizarCatalogoPdf(
             }
           });
         } else {
-          // ==================================================================
-          // MODO TABLA / LISTADO VERTICAL
-          // ==================================================================
           const lineas = agruparItemsEnLineas(itemsTexto, 10);
           const candidatosPag = [];
 
@@ -1034,7 +1035,6 @@ export async function analizarCatalogoPdf(
               Math.abs(linea.y - candidatosPag[candidatosPag.length - 1]._y) < 28 &&
               t.length > 3
             ) {
-              // Línea de continuación del nombre del producto anterior
               const ult = candidatosPag[candidatosPag.length - 1];
               if (ult.nombre.length < 65) {
                 ult.nombre = `${ult.nombre} ${t}`.replace(/\s+/g, ' ').trim();
@@ -1105,17 +1105,19 @@ export async function analizarCatalogoPdf(
       } finally {
         offCanvas.width = 0;
         offCanvas.height = 0;
-        pagina.cleanup();
+        if (pagina && typeof pagina.cleanup === 'function') {
+          pagina.cleanup();
+        }
       }
     }
   } finally {
-    await pdf.destroy();
+    await cerrarPdfSeguro(pdf, loadingTask);
   }
 
   return {
     tipoArchivo: 'pdf',
     nombreArchivo: file.name,
-    totalPaginasPdf: pdf.numPages,
+    totalPaginasPdf,
     rangoAnalizado: `${inicio} - ${inicio + paginasProcesadas - 1}`,
     encabezados: [],
     mapeoInicial: {},

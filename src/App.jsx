@@ -61,12 +61,21 @@ export default function App() {
   const [menuMovilAbierto, setMenuMovilAbierto] = useState(false);
   const [buscadorAbierto, setBuscadorAbierto] = useState(false);
 
-  const [config, setConfig] = useState({
-    nombre_empresa: 'La Chispa Speed 7',
-    tasa_bcv: 1,
-    tasa_binance: 1,
-    descuento_binance_pct: 0,
+  const [config, setConfig] = useState(() => {
+    try {
+      const guardada = localStorage.getItem('fn_config_empresa');
+      if (guardada) return JSON.parse(guardada);
+    } catch {
+      // ignorar error de storage
+    }
+    return {
+      nombre_empresa: 'INVERSIONES EL EXITO GRANDE, C.A.',
+      tasa_bcv: 1,
+      tasa_binance: 1,
+      descuento_binance_pct: 0,
+    };
   });
+
   const [metodosPago, setMetodosPago] = useState([]);
   const [marcas, setMarcas] = useState([]);
   const [categorias, setCategorias] = useState([]);
@@ -79,6 +88,7 @@ export default function App() {
   const [movimientos, setMovimientos] = useState([]);
   const [usuarios, setUsuarios] = useState([]);
   const [rutas, setRutas] = useState([]);
+  const [guiasDespacho, setGuiasDespacho] = useState([]);
   const [proveedores, setProveedores] = useState([]);
   const [comprasProveedores, setComprasProveedores] = useState([]);
   const [pagosProveedores, setPagosProveedores] = useState([]);
@@ -206,7 +216,14 @@ export default function App() {
       supabase.rpc('resumen_credito_clientes'),
     ]);
 
-    if (cfg) setConfig(cfg);
+    if (cfg) {
+      setConfig(cfg);
+      try {
+        localStorage.setItem('fn_config_empresa', JSON.stringify(cfg));
+      } catch {
+        // ignorar error de storage
+      }
+    }
     if (mtd) setMetodosPago(mtd);
     if (mrc) setMarcas(mrc);
     if (cats) setCategorias(cats);
@@ -222,6 +239,7 @@ export default function App() {
         { data: movs },
         { data: users },
         { data: rts },
+        { data: guias },
         { data: provs },
         { data: cmps },
         { data: pagsProv },
@@ -229,7 +247,7 @@ export default function App() {
         supabase
           .from('pagos_clientes')
           .select(`
-            id, venta_id, cliente_id, vendedor_id, monto, metodo_pago, referencia_pago, notas, fecha,
+            id, venta_id, cliente_id, vendedor_id, monto, metodo_pago, referencia_pago, notas, comprobante_url, fecha,
             ventas ( numero_documento ),
             clientes ( codigo_interno, razon_social )
           `)
@@ -248,7 +266,7 @@ export default function App() {
         supabase
           .from('rutas')
           .select(`
-            id, nombre, zona, vendedor_id, fecha_programada, estado, notas, created_at,
+            id, nombre, zona, vendedor_id, chofer_responsable, fecha_programada, estado, notas, created_at,
             perfiles ( nombre, codigo_interno ),
             ruta_paradas (
               id, orden, visitado, observacion, cliente_id, venta_id,
@@ -258,6 +276,14 @@ export default function App() {
           `)
           .order('fecha_programada', { ascending: false }),
         supabase
+          .from('guias_despacho')
+          .select(`
+            id, numero_guia, ruta_id, chofer_responsable, vehiculo, zona,
+            fecha_emision, estado, cantidad_bultos, observaciones, created_at,
+            rutas ( nombre )
+          `)
+          .order('created_at', { ascending: false }),
+        supabase
           .from('proveedores')
           .select('*')
           .eq('activo', true)
@@ -265,8 +291,8 @@ export default function App() {
         supabase
           .from('compras_proveedores')
           .select(`
-            id, proveedor_id, numero_factura, descripcion, monto_total, monto_pagado,
-            estado_pago, fecha_compra, fecha_vencimiento, created_at,
+            id, proveedor_id, numero_factura, descripcion, forma_pago, descuento_general,
+            monto_total, monto_pagado, estado_pago, fecha_compra, fecha_vencimiento, created_at,
             proveedores ( id, codigo_interno, nombre )
           `)
           .order('fecha_compra', { ascending: false }),
@@ -285,6 +311,7 @@ export default function App() {
       if (movs) setMovimientos(movs);
       if (users) setUsuarios(users);
       if (rts) setRutas(rts);
+      if (guias) setGuiasDespacho(guias);
       if (provs) setProveedores(provs);
       if (cmps) setComprasProveedores(cmps);
       if (pagsProv) setPagosProveedores(pagsProv);
@@ -310,6 +337,7 @@ export default function App() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'movimientos_inventario' }, cargarDatos)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'rutas' }, cargarDatos)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'ruta_paradas' }, cargarDatos)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'guias_despacho' }, cargarDatos)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'proveedores' }, cargarDatos)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'compras_proveedores' }, cargarDatos)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'pagos_proveedores' }, cargarDatos)
@@ -323,6 +351,24 @@ export default function App() {
       supabase.removeChannel(canal);
     };
   }, [perfil, cargarDatos, cargarPerfil]);
+
+  // Refrescar tasa y datos automáticamente al volver a la pestaña o recuperar conexión en teléfono
+  useEffect(() => {
+    if (!perfil) return;
+    const alVolver = () => {
+      if (document.visibilityState === 'visible') {
+        cargarDatos();
+      }
+    };
+    window.addEventListener('focus', cargarDatos);
+    window.addEventListener('online', cargarDatos);
+    document.addEventListener('visibilitychange', alVolver);
+    return () => {
+      window.removeEventListener('focus', cargarDatos);
+      window.removeEventListener('online', cargarDatos);
+      document.removeEventListener('visibilitychange', alVolver);
+    };
+  }, [perfil, cargarDatos]);
 
   const pedidosEnColaCount = useMemo(
     () => ventas.filter((v) => v.estado === 'en_cola').length,
@@ -354,16 +400,16 @@ export default function App() {
     return { ok: true, url: data.publicUrl };
   };
 
-  const subirDocumentoRif = async (archivo) => {
+  const subirDocumentoStorage = async (archivo, prefijo = 'rif') => {
     if (!archivo) return { ok: true, url: '', nombre: '' };
-    const ext = archivo.name.split('.').pop()?.toLowerCase() || 'pdf';
-    const nombreArchivo = `rif_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+    const ext = archivo.name.split('.').pop()?.toLowerCase() || 'jpg';
+    const nombreArchivo = `${prefijo}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
 
     const { error } = await supabase.storage
       .from('documentos')
       .upload(nombreArchivo, archivo, { cacheControl: '3600', upsert: false });
 
-    if (error) return { ok: false, error: `Error subiendo documento RIF: ${error.message}` };
+    if (error) return { ok: false, error: `Error subiendo archivo: ${error.message}` };
     const { data } = supabase.storage.from('documentos').getPublicUrl(nombreArchivo);
     return { ok: true, url: data.publicUrl, nombre: archivo.name };
   };
@@ -464,7 +510,7 @@ export default function App() {
     let docUrl = '';
     let docNombre = '';
     if (archivoRif) {
-      const subida = await subirDocumentoRif(archivoRif);
+      const subida = await subirDocumentoStorage(archivoRif, 'rif');
       if (!subida.ok) return subida;
       docUrl = subida.url;
       docNombre = subida.nombre;
@@ -482,7 +528,7 @@ export default function App() {
     let docUrl = campos.documento_rif_url || '';
     let docNombre = campos.documento_rif_nombre || '';
     if (archivoRif) {
-      const subida = await subirDocumentoRif(archivoRif);
+      const subida = await subirDocumentoStorage(archivoRif, 'rif');
       if (!subida.ok) return subida;
       docUrl = subida.url;
       docNombre = subida.nombre;
@@ -517,13 +563,28 @@ export default function App() {
     return { ok: true };
   };
 
-  const registrarAbonoCliente = async ({ ventaId, monto, metodoPago, referencia, notas }) => {
+  const registrarAbonoCliente = async ({
+    ventaId,
+    monto,
+    metodoPago,
+    referencia,
+    notas,
+    archivoComprobante,
+  }) => {
+    let comprobanteUrl = '';
+    if (archivoComprobante) {
+      const sub = await subirDocumentoStorage(archivoComprobante, 'pago');
+      if (!sub.ok) return sub;
+      comprobanteUrl = sub.url;
+    }
+
     const { error } = await supabase.rpc('registrar_abono_cliente', {
       p_venta_id: ventaId,
       p_monto: monto,
       p_metodo_pago: metodoPago,
       p_referencia: referencia,
       p_notas: notas,
+      p_comprobante_url: comprobanteUrl,
     });
     if (error) return { ok: false, error: error.message };
     await cargarDatos();
@@ -564,6 +625,23 @@ export default function App() {
     await cargarDatos();
   };
 
+  const crearGuiaDespacho = async (datos) => {
+    const { error } = await supabase.from('guias_despacho').insert([datos]);
+    if (error) return { ok: false, error: error.message };
+    await cargarDatos();
+    return { ok: true };
+  };
+
+  const actualizarEstadoGuia = async (guiaId, estado) => {
+    await supabase.from('guias_despacho').update({ estado }).eq('id', guiaId);
+    await cargarDatos();
+  };
+
+  const eliminarGuiaDespacho = async (guiaId) => {
+    await supabase.from('guias_despacho').delete().eq('id', guiaId);
+    await cargarDatos();
+  };
+
   const crearProveedor = async (datos) => {
     const { error } = await supabase.from('proveedores').insert([datos]);
     if (error) return { ok: false, error: error.message };
@@ -580,6 +658,8 @@ export default function App() {
     proveedor_id,
     numero_factura,
     descripcion,
+    forma_pago,
+    descuento_general = 0,
     monto_total,
     fecha_compra,
     fecha_vencimiento,
@@ -587,6 +667,7 @@ export default function App() {
     metodo_pago,
     referencia,
   }) => {
+    const formaFinal = forma_pago || metodo_pago || 'Transferencia';
     const { data, error } = await supabase
       .from('compras_proveedores')
       .insert([
@@ -594,6 +675,8 @@ export default function App() {
           proveedor_id,
           numero_factura,
           descripcion,
+          forma_pago: formaFinal,
+          descuento_general: Math.max(0, Number(descuento_general || 0)),
           monto_total,
           monto_pagado: 0,
           estado_pago: 'pendiente',
@@ -610,7 +693,7 @@ export default function App() {
       const { error: errPago } = await supabase.rpc('registrar_pago_proveedor', {
         p_compra_id: data.id,
         p_monto: pago_inicial,
-        p_metodo_pago: metodo_pago || 'Transferencia',
+        p_metodo_pago: formaFinal,
         p_referencia: referencia || '',
         p_fecha_pago: fecha_compra,
         p_notas: pago_inicial >= monto_total ? 'Pago completo al registrar compra' : 'Abono inicial',
@@ -832,7 +915,7 @@ export default function App() {
           referencia: (it.referencia || '').trim().toUpperCase(),
           nombre: it.nombre.trim(),
           marca: (it.marca || '').trim(),
-          categoria: (it.categoria || 'Partes de Carros').trim(),
+          categoria: (it.categoria || 'Accesorios').trim(),
           unidad_medida: (it.unidad_medida || 'Unidad').trim(),
           ubicacion: (it.ubicacion || '').trim(),
           vehiculos_compatibles: (it.vehiculos_compatibles || '').trim(),
@@ -966,7 +1049,7 @@ export default function App() {
         <div className="w-12 h-12 rounded-2xl bg-amber-500 flex items-center justify-center animate-pulse">
           <Zap className="w-6 h-6 text-slate-950 fill-slate-950" />
         </div>
-        <p className="text-sm font-semibold text-slate-300">Cargando La Chispa Speed 7...</p>
+        <p className="text-sm font-semibold text-slate-300">Cargando sistema...</p>
       </div>
     );
   }
@@ -1022,7 +1105,7 @@ export default function App() {
           </div>
           <div className="min-w-0">
             <h1 className="font-extrabold text-sm leading-tight truncate text-white">
-              {config?.nombre_empresa || 'La Chispa Speed 7'}
+              {config?.nombre_empresa || 'INVERSIONES EL EXITO GRANDE, C.A.'}
             </h1>
             <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-400">
               <Wifi className="w-3 h-3" /> En vivo
@@ -1056,7 +1139,7 @@ export default function App() {
         {esAdmin ? (
           <button onClick={() => irAVista('dashboard')} className={navBtn('dashboard')}>
             <span className="flex items-center gap-3">
-              <LayoutDashboard className="w-4 h-4" /> Panel y Gráficas
+              <LayoutDashboard className="w-4 h-4" /> Panel y Reportes
             </span>
           </button>
         ) : (
@@ -1117,13 +1200,13 @@ export default function App() {
 
             <button onClick={() => irAVista('rutas')} className={navBtn('rutas')}>
               <span className="flex items-center gap-3">
-                 Control de Rutas
+                 Rutas y Guías
               </span>
             </button>
 
             <button onClick={() => irAVista('proveedores')} className={navBtn('proveedores')}>
               <span className="flex items-center gap-3">
-                <Truck className="w-4 h-4" /> Proveedores y Pagos
+                <Truck className="w-4 h-4" /> Compras y Proveedores
               </span>
             </button>
 
@@ -1135,7 +1218,7 @@ export default function App() {
 
             <button onClick={() => irAVista('configuracion')} className={navBtn('configuracion')}>
               <span className="flex items-center gap-3">
-                <Settings className="w-4 h-4" /> Tasas y Pagos
+                <Settings className="w-4 h-4" /> Tasas y Empresa
               </span>
             </button>
           </>
@@ -1223,6 +1306,14 @@ export default function App() {
                 {Number(config?.descuento_binance_pct || 0) > 0 &&
                   ` (-${Number(config.descuento_binance_pct)}%)`}
               </span>
+              <button
+                type="button"
+                onClick={cargarDatos}
+                title="Sincronizar tasas y datos"
+                className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-300 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
 
@@ -1369,6 +1460,7 @@ export default function App() {
           {vista === 'rutas' && esAdmin && (
             <Rutas
               rutas={rutas}
+              guiasDespacho={guiasDespacho}
               usuarios={usuarios}
               clientes={clientes}
               ventas={ventas}
@@ -1379,6 +1471,9 @@ export default function App() {
               onAgregarParada={agregarParadaRuta}
               onToggleParadaVisitada={toggleParadaVisitada}
               onEliminarParada={eliminarParadaRuta}
+              onCrearGuia={crearGuiaDespacho}
+              onActualizarEstadoGuia={actualizarEstadoGuia}
+              onEliminarGuia={eliminarGuiaDespacho}
             />
           )}
 

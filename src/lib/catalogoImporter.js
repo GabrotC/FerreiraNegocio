@@ -5,7 +5,6 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
-// Alias para detección automática de columnas en cualquier Excel/CSV de proveedores
 export const CAMPOS_PRODUCTO = [
   { key: 'codigo_interno', label: 'Código Interno' },
   { key: 'nombre', label: 'Nombre / Descripción *' },
@@ -87,7 +86,6 @@ export function limpiarNumero(val) {
   if (typeof val === 'number' && !isNaN(val)) return val;
   let str = String(val || '').replace(/[^0-9.,-]/g, '').trim();
   if (!str) return 0;
-  // Manejar formato europeo/venezolano (1.250,50 -> 1250.50)
   if (str.includes(',') && str.includes('.')) {
     if (str.lastIndexOf(',') > str.lastIndexOf('.')) {
       str = str.replace(/\./g, '').replace(',', '.');
@@ -106,35 +104,47 @@ export function limpiarNumero(val) {
   return isNaN(n) ? 0 : n;
 }
 
-export function detectarCategoriaPorTexto(texto, categoriasDisponibles = []) {
+export function detectarCategoriaPorTexto(texto, categoriasDisponibles = [], codigo = '') {
   const t = normalizarTexto(texto);
-  if (!t) return categoriasDisponibles[0] || 'Partes de Carros';
+  const cod = String(codigo || '').toUpperCase().trim();
+  const catsLimpias = categoriasDisponibles.filter((c) => !/^ac\.?$/i.test(c.trim()));
 
-  // Coincidencia exacta con categorías existentes
-  const exacta = categoriasDisponibles.find((c) => normalizarTexto(c) === t);
-  if (exacta) return exacta;
-
-  // Inferencia inteligente por palabras clave del repuesto
-  if (/\b(moto|bera|empire|keeway|sbr|horse|ek|tx|dt|gn125|en125|casco|cadena moto|piñon|catalina)\b/.test(t)) {
-    return categoriasDisponibles.find((c) => /moto/i.test(c)) || 'Partes de Motos';
+  if (t) {
+    const exacta = catsLimpias.find((c) => normalizarTexto(c) === t);
+    if (exacta) return exacta;
   }
-  if (/\b(aceite|lubricante|refrigerante|coolant|liga|limpiador|aditivo|grasa|spray|silicon|wd40|10w|15w|20w|5w|sae|dot3|dot4|atf|quimico)\b/.test(t)) {
+
+  // Prefijo AC... o palabras de accesorios
+  if (
+    /^AC\d/.test(cod) ||
+    /\b(accesorio|alfombra|alarma|tapete|weather|forro|plumilla|limpiaparabrisas|ambientador|emblema|antena|espejo|retrovisor|funda|portaplaca|tapa valvula|cinta|calcomania|manilla|parabrisas)\b/.test(
+      t
+    )
+  ) {
+    return catsLimpias.find((c) => /accesor/i.test(c)) || 'Accesorios';
+  }
+
+  if (/\b(moto|bera|empire|keeway|sbr|horse|ek|tx|dt|gn125|en125|casco|cadena moto|pinon|catalina)\b/.test(t)) {
+    return catsLimpias.find((c) => /moto/i.test(c)) || 'Partes de Motos';
+  }
+  if (/\b(aceite|lubricante|refrigerante|coolant|liga|limpiador|aditivo|grasa|spray|silicon|wd40|10w|15w|20w|5w|sae|dot3|dot4|atf|quimico|filtro)\b/.test(t)) {
     return (
-      categoriasDisponibles.find((c) => /quimic|lubric/i.test(c)) || 'Productos Químicos'
+      catsLimpias.find((c) => /quimic|lubric|filtro/i.test(c)) || 'Productos Químicos'
     );
   }
-  if (/\b(bujia|bobina|alternador|arranque|sensor|fusible|rele|relay|bombillo|led|faro|bateria|cable bujia|switch|electroventilador|regulador|estator|cdi|electric)\b/.test(t)) {
-    return categoriasDisponibles.find((c) => /electr/i.test(c)) || 'Partes Eléctricas';
+  if (/\b(bujia|bobina|alternador|arranque|sensor|fusible|rele|relay|bombillo|led|faro|bateria|cable bujia|switch|electroventilador|regulador|estator|cdi|electric|corneta|pito)\b/.test(t)) {
+    return catsLimpias.find((c) => /electr/i.test(c)) || 'Partes Eléctricas';
   }
-  if (/\b(pastilla|banda freno|disco freno|amortiguador|meseta|terminal|rotula|muñon|buje|espiral|freno|suspension|tripode|punta tripoide)\b/.test(t)) {
+  if (/\b(pastilla|banda freno|disco freno|amortiguador|meseta|terminal|rotula|munon|buje|espiral|freno|suspension|tripode|punta tripoide)\b/.test(t)) {
     return (
-      categoriasDisponibles.find((c) => /freno|suspens|mecan/i.test(c)) || 'Partes Mecánicas'
+      catsLimpias.find((c) => /freno|suspens|mecan/i.test(c)) || 'Frenos y Suspensión'
     );
   }
   if (/\b(correa|empaque|empacadura|piston|anillo|valvula|bomba agua|bomba gasolina|termostato|radiador|estopera|rolinera|rodamiento|kit tiempo|tensor|clutch|croche|mecan)\b/.test(t)) {
-    return categoriasDisponibles.find((c) => /mecan|carro/i.test(c)) || 'Partes Mecánicas';
+    return catsLimpias.find((c) => /mecan|carro/i.test(c)) || 'Partes Mecánicas';
   }
-  return categoriasDisponibles[0] || 'Partes de Carros';
+
+  return catsLimpias.find((c) => /carro/i.test(c)) || catsLimpias[0] || 'Partes de Carros';
 }
 
 export function detectarUnidadPorTexto(texto, textoProducto = '') {
@@ -171,7 +181,6 @@ export function autoDetectarMapeo(encabezados) {
   const mapeo = {};
   const usadas = new Set();
 
-  // Resolver primero los campos de mayor prioridad
   const ordenCampos = [
     'codigo_interno',
     'referencia',
@@ -209,7 +218,6 @@ export function autoDetectarMapeo(encabezados) {
     }
   }
 
-  // Si 'descripcion' quedó mapeada en lugar de 'nombre' y no hay 'nombre', promoverla
   if (mapeo.nombre === -1 && mapeo.descripcion !== -1) {
     mapeo.nombre = mapeo.descripcion;
     mapeo.descripcion = -1;
@@ -239,23 +247,20 @@ function mimePorExtension(ruta) {
 }
 
 // ============================================================================
-// EXTRAER IMÁGENES EMBEBIDAS DE UN ARCHIVO .XLSX MAPEADAS POR NÚMERO DE FILA
+// EXCEL: EXTRAER IMÁGENES INCRUSTADAS POR FILA
 // ============================================================================
 async function extraerImagenesDeXlsx(arrayBuffer, onProgreso) {
-  const imagenesPorFila = {}; // { [fila0Indexed]: { file, previewUrl } }
+  const imagenesPorFila = {};
   const imagenesSueltas = [];
 
   try {
     const zip = await JSZip.loadAsync(arrayBuffer);
     const parser = new DOMParser();
 
-    // 1. Buscar relaciones de hojas con drawings
-    const archivosRelsHojas = Object.keys(zip.files).filter((f) =>
-      /^xl\/worksheets\/_rels\/sheet\d+\.xml\.rels$/i.test(f)
-    );
-    archivosRelsHojas.sort();
+    const archivosRelsHojas = Object.keys(zip.files)
+      .filter((f) => /^xl\/worksheets\/_rels\/sheet\d+\.xml\.rels$/i.test(f))
+      .sort();
 
-    // Usar la primera hoja que tenga drawing (o sheet1)
     let drawingPath = null;
     for (const relPath of archivosRelsHojas) {
       const xmlStr = await zip.file(relPath).async('string');
@@ -272,12 +277,11 @@ async function extraerImagenesDeXlsx(arrayBuffer, onProgreso) {
     }
 
     if (drawingPath && zip.file(drawingPath)) {
-      if (onProgreso) onProgreso('Extrayendo fotos incrustadas del Excel...');
+      if (onProgreso) onProgreso({ texto: 'Extrayendo fotos incrustadas del Excel...', actual: 50, total: 100 });
       const drawingParts = drawingPath.split('/');
       const drawingFileName = drawingParts.pop();
       const drawingRelPath = `${drawingParts.join('/')}/_rels/${drawingFileName}.rels`;
 
-      // Mapa rId -> ruta de imagen en xl/media/...
       const ridToMedia = {};
       if (zip.file(drawingRelPath)) {
         const relXml = await zip.file(drawingRelPath).async('string');
@@ -292,7 +296,6 @@ async function extraerImagenesDeXlsx(arrayBuffer, onProgreso) {
         }
       }
 
-      // Leer anclas (twoCellAnchor / oneCellAnchor) para obtener la fila exacta
       const drawXml = await zip.file(drawingPath).async('string');
       const drawDoc = parser.parseFromString(drawXml, 'application/xml');
       const anchors = [
@@ -323,7 +326,6 @@ async function extraerImagenesDeXlsx(arrayBuffer, onProgreso) {
 
         const fromRow = parseInt(rowEl.textContent, 10);
         const toRow = toRowEl ? parseInt(toRowEl.textContent, 10) : fromRow;
-        // Si la imagen ocupa el borde superior y cae un poco en la fila siguiente, tomar fila central o inicial
         const filaDestino = toRow > fromRow + 1 ? Math.round((fromRow + toRow) / 2) : fromRow;
 
         const blobRaw = await zip.file(mediaPath).async('blob');
@@ -334,7 +336,6 @@ async function extraerImagenesDeXlsx(arrayBuffer, onProgreso) {
         });
         const previewUrl = URL.createObjectURL(file);
 
-        // Guardar en la fila exacta (si no hay ya una en esa fila)
         if (!imagenesPorFila[filaDestino]) {
           imagenesPorFila[filaDestino] = { file, previewUrl };
         } else if (!imagenesPorFila[fromRow]) {
@@ -343,7 +344,6 @@ async function extraerImagenesDeXlsx(arrayBuffer, onProgreso) {
         imagenesSueltas.push({ fila: filaDestino, file, previewUrl });
       }
     } else {
-      // Fallback: Excel 365 "Imagen en celda" (xl/media/* sin drawings tradicionales)
       const mediaFiles = Object.keys(zip.files)
         .filter((f) => /^xl\/media\/image\d+\.(png|jpe?g|webp|gif)$/i.test(f))
         .sort((a, b) => {
@@ -362,29 +362,24 @@ async function extraerImagenesDeXlsx(arrayBuffer, onProgreso) {
       }
     }
   } catch {
-    // Si es .csv o .xls binario antiguo, simplemente no tendrá zip de imágenes
+    // .csv o .xls binario antiguo sin contenedor zip
   }
 
   return { imagenesPorFila, imagenesSueltas };
 }
 
-// ============================================================================
-// LEER Y ANALIZAR CATÁLOGO EN EXCEL / CSV
-// ============================================================================
 export async function analizarCatalogoExcel(file, categoriasDisponibles = [], onProgreso) {
-  if (onProgreso) onProgreso('Leyendo hojas del archivo Excel...');
+  if (onProgreso) onProgreso({ texto: 'Leyendo hojas del archivo Excel...', actual: 20, total: 100 });
   const buffer = await file.arrayBuffer();
   const wb = XLSX.read(buffer, { type: 'array' });
   const nombreHoja = wb.SheetNames[0];
   const hoja = wb.Sheets[nombreHoja];
 
-  // Matriz cruda [ [col0, col1, ...], ... ] conservando índices exactos de fila
   const matriz = XLSX.utils.sheet_to_json(hoja, { header: 1, defval: '' });
   if (!matriz || matriz.length === 0) {
     throw new Error('El archivo Excel está vacío.');
   }
 
-  // Detectar automáticamente qué fila (entre las primeras 12) contiene los encabezados reales
   let filaHeaderIdx = 0;
   let mejorScoreHeader = -1;
   const limiteBusqueda = Math.min(12, matriz.length);
@@ -410,12 +405,11 @@ export async function analizarCatalogoExcel(file, categoriasDisponibles = [], on
     }
   }
 
-  const encabezados = (matriz[filaHeaderIdx] || []).map((c, idx) =>
-    String(c || '').trim() || `Columna ${idx + 1}`
+  const encabezados = (matriz[filaHeaderIdx] || []).map(
+    (c, idx) => String(c || '').trim() || `Columna ${idx + 1}`
   );
   const mapeoInicial = autoDetectarMapeo(encabezados);
 
-  // Extraer fotos embebidas del .xlsx
   let imagenesPorFila = {};
   let imagenesSueltas = [];
   if (file.name.toLowerCase().endsWith('.xlsx')) {
@@ -424,14 +418,12 @@ export async function analizarCatalogoExcel(file, categoriasDisponibles = [], on
     imagenesSueltas = resImg.imagenesSueltas;
   }
 
-  // Filas de datos con su índice original para emparejar las fotos
   const filasCrudas = [];
   for (let r = filaHeaderIdx + 1; r < matriz.length; r++) {
     const celdas = matriz[r] || [];
     const tieneContenido = celdas.some((c) => String(c || '').trim() !== '');
     if (!tieneContenido) continue;
 
-    // Buscar imagen exactamente en la fila r (o ±1 si la foto quedó anclada al borde)
     let img = imagenesPorFila[r] || null;
     if (!img && imagenesPorFila[r - 1] && r - 1 > filaHeaderIdx && !matriz[r - 1]?.some(Boolean)) {
       img = imagenesPorFila[r - 1];
@@ -445,7 +437,6 @@ export async function analizarCatalogoExcel(file, categoriasDisponibles = [], on
     });
   }
 
-  // Fallback para Excel 365 "Imagen en celda": si no hubo anclas por fila pero sí imágenes en orden
   if (
     Object.keys(imagenesPorFila).length === 0 &&
     imagenesSueltas.length > 0 &&
@@ -501,7 +492,8 @@ export function construirProductosDesdeFilas(filasCrudas, mapeo, categoriasDispo
 
     const categoria = detectarCategoriaPorTexto(
       catCruda || `${nombre} ${descripcion} ${vehiculos}`,
-      categoriasDisponibles
+      categoriasDisponibles,
+      codigo
     );
     const unidad_medida = detectarUnidadPorTexto(unidadCruda, `${nombre} ${descripcion}`);
 
@@ -530,8 +522,16 @@ export function construirProductosDesdeFilas(filasCrudas, mapeo, categoriasDispo
 }
 
 // ============================================================================
-// EXTRAER PRODUCTOS + FOTOS EMBEBIDAS DE UN CATÁLOGO EN PDF
+// PDF: INSPECCIÓN RÁPIDA + EXTRACCIÓN COMPLETA SIN LÍMITE DE 35 PÁGINAS
 // ============================================================================
+export async function inspeccionarPdf(file) {
+  const buffer = await file.arrayBuffer();
+  const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
+  const numPages = pdf.numPages;
+  await pdf.destroy();
+  return { numPages };
+}
+
 function multiplicarMatrices(m1, m2) {
   return [
     m1[0] * m2[0] + m1[2] * m2[1],
@@ -543,63 +543,95 @@ function multiplicarMatrices(m1, m2) {
   ];
 }
 
-async function imagenPdfAArchivo(imgObj, nombreArchivo) {
+function aplicarMatrizPunto(m, x, y) {
+  return {
+    x: m[0] * x + m[2] * y + m[4],
+    y: m[1] * x + m[3] * y + m[5],
+  };
+}
+
+function esImagenEnBlanco(ctx, w, h) {
   try {
-    const w = imgObj.width;
-    const h = imgObj.height;
-    if (!w || !h || w < 42 || h < 42) return null; // ignorar íconos, líneas y viñetas
+    const pasoX = Math.max(1, Math.floor(w / 10));
+    const pasoY = Math.max(1, Math.floor(h / 10));
+    const data = ctx.getImageData(0, 0, w, h).data;
+    const muestras = [];
 
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d');
-
-    if (imgObj.bitmap) {
-      ctx.drawImage(imgObj.bitmap, 0, 0, w, h);
-    } else if (imgObj.data) {
-      const rgba = new Uint8ClampedArray(w * h * 4);
-      const data = imgObj.data;
-      if (data.length === w * h * 4) {
-        rgba.set(data);
-      } else if (data.length === w * h * 3) {
-        for (let i = 0, j = 0; i < data.length; i += 3, j += 4) {
-          rgba[j] = data[i];
-          rgba[j + 1] = data[i + 1];
-          rgba[j + 2] = data[i + 2];
-          rgba[j + 3] = 255;
-        }
-      } else {
-        return null;
+    for (let y = pasoY; y < h - pasoY; y += pasoY) {
+      for (let x = pasoX; x < w - pasoX; x += pasoX) {
+        const idx = (y * w + x) * 4;
+        const lum = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+        muestras.push(lum);
       }
-      ctx.putImageData(new ImageData(rgba, w, h), 0, 0);
-    } else {
-      return null;
     }
-
-    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85));
-    if (!blob || blob.size < 800) return null;
-    const file = new File([blob], nombreArchivo, { type: 'image/jpeg' });
-    return { file, previewUrl: URL.createObjectURL(file) };
+    if (muestras.length < 4) return false;
+    const promedio = muestras.reduce((a, b) => a + b, 0) / muestras.length;
+    const varianza =
+      muestras.reduce((acc, v) => acc + (v - promedio) * (v - promedio), 0) / muestras.length;
+    return varianza < 14;
   } catch {
-    return null;
+    return false;
   }
 }
 
-async function extraerImagenesDePaginaPdf(pagina, pageNum) {
-  const viewport = pagina.getViewport({ scale: 1 });
-  // Renderizar en canvas oculto asegura que pdf.js decodifique todos los XObjects en page.objs
-  const offCanvas = document.createElement('canvas');
-  offCanvas.width = Math.max(1, Math.floor(viewport.width));
-  offCanvas.height = Math.max(1, Math.floor(viewport.height));
-  const offCtx = offCanvas.getContext('2d');
-  await pagina.render({ canvasContext: offCtx, viewport }).promise;
+async function recortarCajaDeCanvas(offCanvas, box, nombreArchivo) {
+  const sx = Math.max(0, Math.floor(box.minX));
+  const sy = Math.max(0, Math.floor(box.minY));
+  const ex = Math.min(offCanvas.width, Math.ceil(box.maxX));
+  const ey = Math.min(offCanvas.height, Math.ceil(box.maxY));
+  const sw = ex - sx;
+  const sh = ey - sy;
 
+  if (sw < 28 || sh < 28) return null;
+
+  const escala = Math.min(1, 420 / Math.max(sw, sh));
+  const tw = Math.max(24, Math.round(sw * escala));
+  const th = Math.max(24, Math.round(sh * escala));
+
+  const tempCanvas = document.createElement('canvas');
+  tempCanvas.width = tw;
+  tempCanvas.height = th;
+  const ctx = tempCanvas.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, tw, th);
+  ctx.drawImage(offCanvas, sx, sy, sw, sh, 0, 0, tw, th);
+
+  if (esImagenEnBlanco(ctx, tw, th)) {
+    tempCanvas.width = 0;
+    tempCanvas.height = 0;
+    return null;
+  }
+
+  const blob = await new Promise((resolve) => tempCanvas.toBlob(resolve, 'image/jpeg', 0.82));
+  tempCanvas.width = 0;
+  tempCanvas.height = 0;
+
+  if (!blob || blob.size < 900) return null;
+  const file = new File([blob], nombreArchivo, { type: 'image/jpeg' });
+  return { file, previewUrl: URL.createObjectURL(file) };
+}
+
+function calcularSolapamiento(a, b) {
+  const ix1 = Math.max(a.minX, b.minX);
+  const iy1 = Math.max(a.minY, b.minY);
+  const ix2 = Math.min(a.maxX, b.maxX);
+  const iy2 = Math.min(a.maxY, b.maxY);
+  const iw = Math.max(0, ix2 - ix1);
+  const ih = Math.max(0, iy2 - iy1);
+  const inter = iw * ih;
+  if (inter <= 0) return 0;
+  const areaA = (a.maxX - a.minX) * (a.maxY - a.minY);
+  const areaB = (b.maxX - b.minX) * (b.maxY - b.minY);
+  return inter / Math.min(areaA, areaB);
+}
+
+// Extrae las cajas de imágenes (incluyendo Form XObjects) en coordenadas exactas del canvas
+async function extraerImagenesDePaginaPdf(pagina, viewport, offCanvas, pageNum) {
   const opList = await pagina.getOperatorList();
   const OPS = pdfjsLib.OPS;
   let ctm = [1, 0, 0, 1, 0, 0];
   const pila = [];
-  const vistas = new Set();
-  const imagenes = [];
+  const cajas = [];
 
   for (let i = 0; i < opList.fnArray.length; i++) {
     const fn = opList.fnArray[i];
@@ -610,74 +642,133 @@ async function extraerImagenesDePaginaPdf(pagina, pageNum) {
     } else if (fn === OPS.restore) {
       if (pila.length > 0) ctm = pila.pop();
     } else if (fn === OPS.transform) {
-      ctm = multiplicarMatrices(ctm, args);
+      if (Array.isArray(args) && args.length === 6) {
+        ctm = multiplicarMatrices(ctm, args);
+      }
+    } else if (OPS.paintFormXObjectBegin && fn === OPS.paintFormXObjectBegin) {
+      pila.push([...ctm]);
+      if (Array.isArray(args?.[0]) && args[0].length === 6) {
+        ctm = multiplicarMatrices(ctm, args[0]);
+      }
+    } else if (OPS.paintFormXObjectEnd && fn === OPS.paintFormXObjectEnd) {
+      if (pila.length > 0) ctm = pila.pop();
     } else if (
       fn === OPS.paintImageXObject ||
       fn === OPS.paintInlineImageXObject ||
-      fn === OPS.paintImageXObjectRepeat
+      fn === OPS.paintImageXObjectRepeat ||
+      (OPS.paintJpegXObject && fn === OPS.paintJpegXObject)
     ) {
-      let imgObj = null;
-      let key = '';
-      if (fn === OPS.paintInlineImageXObject) {
-        imgObj = args[0];
-        key = `inline_${i}`;
-      } else {
-        const imgName = args[0];
-        key = `${imgName}_${Math.round(ctm[4])}_${Math.round(ctm[5])}`;
-        if (vistas.has(key)) continue;
-        vistas.add(key);
+      const matCanvas = multiplicarMatrices(viewport.transform, ctm);
+      const p0 = aplicarMatrizPunto(matCanvas, 0, 0);
+      const p1 = aplicarMatrizPunto(matCanvas, 1, 0);
+      const p2 = aplicarMatrizPunto(matCanvas, 0, 1);
+      const p3 = aplicarMatrizPunto(matCanvas, 1, 1);
 
-        if (pagina.objs.has(imgName)) {
-          imgObj = pagina.objs.get(imgName);
-        } else if (pagina.commonObjs.has(imgName)) {
-          imgObj = pagina.commonObjs.get(imgName);
+      const minX = Math.min(p0.x, p1.x, p2.x, p3.x);
+      const maxX = Math.max(p0.x, p1.x, p2.x, p3.x);
+      const minY = Math.min(p0.y, p1.y, p2.y, p3.y);
+      const maxY = Math.max(p0.y, p1.y, p2.y, p3.y);
+      const w = maxX - minX;
+      const h = maxY - minY;
+
+      // Descartar íconos diminutos, líneas finas y fondos de página completa
+      if (w < 34 || h < 34) continue;
+      if (w > viewport.width * 0.78 && h > viewport.height * 0.78) continue;
+      const ratio = w / h;
+      if (ratio > 5.5 || ratio < 1 / 5.5) continue;
+
+      const nuevaCaja = {
+        minX,
+        maxX,
+        minY,
+        maxY,
+        w,
+        h,
+        xCenter: (minX + maxX) / 2,
+        yCenter: (minY + maxY) / 2,
+      };
+
+      // Deduplicar imágenes superpuestas (ej: imagen + máscara en la misma posición)
+      const duplicada = cajas.find((c) => calcularSolapamiento(c, nuevaCaja) > 0.65);
+      if (duplicada) {
+        // Conservar la caja ligeramente más grande
+        if (w * h > duplicada.w * duplicada.h) {
+          Object.assign(duplicada, nuevaCaja);
         }
-      }
-
-      if (!imgObj) continue;
-      // Ignorar imágenes enormes de fondo de página completa (>85% de la página)
-      const anchoPintado = Math.abs(ctm[0]);
-      const altoPintado = Math.abs(ctm[3]);
-      if (anchoPintado > viewport.width * 0.85 && altoPintado > viewport.height * 0.85) {
-        continue;
-      }
-
-      const resultado = await imagenPdfAArchivo(
-        imgObj,
-        `pdf_p${pageNum}_img_${imagenes.length + 1}.jpg`
-      );
-      if (resultado) {
-        // Coordenada Y invertida (arriba = 0) para empatar con el texto
-        const yTop = viewport.height - ctm[5] - altoPintado / 2;
-        const xCenter = ctm[4] + anchoPintado / 2;
-        imagenes.push({
-          ...resultado,
-          x: xCenter,
-          y: yTop,
-          usada: false,
-        });
+      } else {
+        cajas.push(nuevaCaja);
       }
     }
   }
 
-  return imagenes.sort((a, b) => a.y - b.y || a.x - b.x);
+  cajas.sort((a, b) => {
+    if (Math.abs(a.yCenter - b.yCenter) > Math.min(a.h, b.h) * 0.45) {
+      return a.yCenter - b.yCenter;
+    }
+    return a.xCenter - b.xCenter;
+  });
+
+  const imagenes = [];
+  for (let idx = 0; idx < cajas.length; idx++) {
+    const caja = cajas[idx];
+    const recorte = await recortarCajaDeCanvas(
+      offCanvas,
+      caja,
+      `pdf_p${pageNum}_img_${idx + 1}.jpg`
+    );
+    if (recorte) {
+      imagenes.push({
+        ...caja,
+        ...recorte,
+        usada: false,
+      });
+    }
+  }
+
+  return imagenes;
 }
 
-function agruparLineasTextoPdf(textContent, viewportHeight) {
-  const items = (textContent.items || [])
+function esLayoutCuadricula(imagenes) {
+  if (imagenes.length < 2) return false;
+  let paresEnMismaFila = 0;
+  for (let i = 0; i < imagenes.length; i++) {
+    for (let j = i + 1; j < imagenes.length; j++) {
+      const a = imagenes[i];
+      const b = imagenes[j];
+      const mismaFila = Math.abs(a.yCenter - b.yCenter) < Math.max(a.h, b.h) * 0.65;
+      const separadosX = Math.abs(a.xCenter - b.xCenter) > Math.min(a.w, b.w) * 0.8;
+      const tamanoSimilar =
+        Math.max(a.w, b.w) / Math.min(a.w, b.w) < 2.2 &&
+        Math.max(a.h, b.h) / Math.min(a.h, b.h) < 2.2;
+      if (mismaFila && separadosX && tamanoSimilar) {
+        paresEnMismaFila += 1;
+      }
+    }
+  }
+  return paresEnMismaFila >= 1;
+}
+
+function extraerItemsTextoCanvas(textContent, viewport) {
+  return (textContent.items || [])
     .filter((it) => String(it.str || '').trim() !== '')
-    .map((it) => ({
-      str: it.str.trim(),
-      x: it.transform[4],
-      y: viewportHeight - it.transform[5],
-    }));
+    .map((it) => {
+      const pt = aplicarMatrizPunto(viewport.transform, it.transform[4], it.transform[5]);
+      return {
+        str: String(it.str).trim(),
+        x: pt.x,
+        y: pt.y,
+        w: Math.max(8, (it.width || 0) * viewport.scale),
+      };
+    });
+}
 
-  items.sort((a, b) => a.y - b.y || a.x - b.x);
-
+function agruparItemsEnLineas(items, toleranciaY = 9) {
+  const ordenados = [...items].sort((a, b) => a.y - b.y || a.x - b.x);
   const lineas = [];
-  for (const it of items) {
+
+  for (const it of ordenados) {
     const ultima = lineas[lineas.length - 1];
-    if (ultima && Math.abs(ultima.y - it.y) <= 6) {
+    if (ultima && Math.abs(ultima.y - it.y) <= toleranciaY) {
       ultima.items.push(it);
     } else {
       lineas.push({ y: it.y, items: [it] });
@@ -694,155 +785,342 @@ function agruparLineasTextoPdf(textContent, viewportHeight) {
   });
 }
 
-function parsearLineaProductoPdf(texto, categoriasDisponibles) {
-  // Buscar precio (ej: $12.50, 12,50$, USD 15.00, 14.50)
-  const matchPrecio =
-    texto.match(/(?:\$|USD\s*)\s*(\d{1,5}(?:[.,]\d{1,2})?)/i) ||
-    texto.match(/(\d{1,5}[.,]\d{2})\s*(?:\$|USD)/i) ||
-    texto.match(/\b(\d{1,4}[.,]\d{2})\b/);
+function extraerPrecioInteligente(texto) {
+  // 1. Precio explícito con $ o USD
+  const mMoneda =
+    texto.match(/(?:\$|US\$|USD\s*)\s*(\d{1,5}(?:[.,]\d{1,2})?)/i) ||
+    texto.match(/(\d{1,5}(?:[.,]\d{1,2})?)\s*(?:\$|USD)/i);
+  if (mMoneda) {
+    return { precio: limpiarNumero(mMoneda[1]), fragmento: mMoneda[0] };
+  }
 
-  const precio = matchPrecio ? limpiarNumero(matchPrecio[1]) : 0;
+  // 2. Números al final del texto tipo "24,5 35" o "12,50" (evitando medidas y años)
+  const sinMedidas = texto.replace(
+    /\b\d+(?:[.,]\d+)?\s*(?:mm|cm|m|ml|lt|lts|l|v|w|a|kg|g|oz|hp|cc|pulg|")\b/gi,
+    ' '
+  );
 
-  // Buscar código/referencia alfanumérica (ej: REP-001, BKR6EIX, 12345-ABC)
-  const matchCod = texto.match(/\b([A-Z]{1,5}[-./]?\d{2,7}[A-Z0-9-]*|\d{3,6}-[A-Z0-9]{1,5})\b/);
-  const codigo = matchCod ? matchCod[1].toUpperCase() : '';
+  // Par de precios al final (ej: costo/mayor + pvp: "24,5 35" -> pvp 35)
+  const mParFinal = sinMedidas.match(/(\d{1,4}[.,]\d{1,2})\s+(\d{1,4}(?:[.,]\d{1,2})?)\s*$/);
+  if (mParFinal) {
+    const n1 = limpiarNumero(mParFinal[1]);
+    const n2 = limpiarNumero(mParFinal[2]);
+    if (n2 > 0 && n2 < 10000 && !(n2 >= 1980 && n2 <= 2030)) {
+      return { precio: n2, fragmento: mParFinal[0] };
+    }
+    if (n1 > 0 && n1 < 10000) {
+      return { precio: n1, fragmento: mParFinal[0] };
+    }
+  }
 
-  // Limpiar nombre quitando el precio y símbolos sobrantes
-  let nombre = texto;
-  if (matchPrecio) nombre = nombre.replace(matchPrecio[0], ' ');
-  if (matchCod) nombre = nombre.replace(matchCod[0], ' ');
+  // Un solo número decimal con 1 o 2 decimales (ej: 14,50 o 24,5)
+  const decimales = [...sinMedidas.matchAll(/\b(\d{1,4}[.,]\d{1,2})\b/g)];
+  for (let i = decimales.length - 1; i >= 0; i--) {
+    const num = limpiarNumero(decimales[i][1]);
+    if (num > 0 && num < 10000) {
+      return { precio: num, fragmento: decimales[i][0] };
+    }
+  }
+
+  return { precio: 0, fragmento: '' };
+}
+
+function parsearTextoProductoPdf(texto, categoriasDisponibles, categoriaPagina = '') {
+  const limpio = String(texto || '').replace(/\s+/g, ' ').trim();
+  if (!limpio || limpio.length < 3) return null;
+
+  // Código interno típico de catálogos (ej: AC001-005, REP-001, 12345-ABC)
+  const mCod = limpio.match(/\b([A-Z]{2,5}\d{2,5}[-./]\d{2,5}[A-Z0-9]*|[A-Z]{1,4}-\d{2,6}[A-Z0-9-]*)\b/);
+  const codigo = mCod ? mCod[1].toUpperCase() : '';
+
+  // Referencia secundaria si existe otro código alfanumérico (ej: CA001, BKR6EIX)
+  let textoSinCod = mCod ? limpio.replace(mCod[0], ' ') : limpio;
+  const mRef = textoSinCod.match(/\b([A-Z]{1,4}\d{3,6}[A-Z0-9-]*|\d{3,6}-[A-Z0-9]{2,6})\b/);
+  const referencia = mRef ? mRef[1].toUpperCase() : codigo;
+
+  const { precio, fragmento } = extraerPrecioInteligente(textoSinCod);
+
+  let nombre = textoSinCod;
+  if (fragmento) nombre = nombre.replace(fragmento, ' ');
   nombre = nombre
-    .replace(/\b(ref|cod|codigo|precio|usd|bcv|binance|disponible|stock)\s*:?/gi, ' ')
+    .replace(/\b(ref|cod|codigo|precio|usd|bcv|binance|disponible|stock|pvp)\s*:?/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
-  if (nombre.length < 3 && !codigo) return null;
+  if (nombre.length < 2 && !codigo) return null;
+
+  const categoria = detectarCategoriaPorTexto(
+    `${categoriaPagina} ${nombre}`,
+    categoriasDisponibles,
+    codigo
+  );
 
   return {
     codigo_interno: codigo,
-    referencia: codigo,
-    nombre: nombre || codigo,
+    referencia,
+    nombre: nombre || referencia || codigo,
     marca: '',
-    categoria: detectarCategoriaPorTexto(texto, categoriasDisponibles),
-    unidad_medida: detectarUnidadPorTexto('', texto),
+    categoria,
+    unidad_medida: detectarUnidadPorTexto('', limpio),
     precio,
     stock: 0,
     stock_minimo: 5,
     vehiculos_compatibles: '',
     ubicacion: '',
-    descripcion: '',
   };
 }
 
-export async function analizarCatalogoPdf(file, categoriasDisponibles = [], onProgreso) {
-  if (onProgreso) onProgreso('Abriendo catálogo PDF...');
+export async function analizarCatalogoPdf(
+  file,
+  categoriasDisponibles = [],
+  onProgreso,
+  opciones = {}
+) {
+  const { paginaInicio = 1, paginaFin = null, cancelRef = null } = opciones;
+
+  if (onProgreso) onProgreso({ texto: 'Abriendo catálogo PDF...', actual: 0, total: 1 });
   const buffer = await file.arrayBuffer();
   const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
-  const maxPaginas = Math.min(pdf.numPages, 35);
+
+  const inicio = Math.max(1, Math.min(pdf.numPages, Number(paginaInicio) || 1));
+  const fin = Math.max(inicio, Math.min(pdf.numPages, Number(paginaFin) || pdf.numPages));
+  const totalPaginasRango = fin - inicio + 1;
+
   const productos = [];
   let totalImagenes = 0;
+  let paginasProcesadas = 0;
 
-  for (let p = 1; p <= maxPaginas; p++) {
-    if (onProgreso) onProgreso(`Analizando página ${p} de ${maxPaginas} (texto y fotos)...`);
-    const pagina = await pdf.getPage(p);
-    const viewport = pagina.getViewport({ scale: 1 });
+  try {
+    for (let p = inicio; p <= fin; p++) {
+      if (cancelRef?.current) break;
 
-    const [textContent, imagenesPag] = await Promise.all([
-      pagina.getTextContent(),
-      extraerImagenesDePaginaPdf(pagina, p),
-    ]);
-    totalImagenes += imagenesPag.length;
-
-    const lineas = agruparLineasTextoPdf(textContent, viewport.height);
-    const candidatosPag = [];
-
-    for (const linea of lineas) {
-      const t = linea.texto;
-      // Saltar encabezados repetitivos o números de página
-      if (t.length < 4 || /^(p[áa]gina|page|cat[áa]logo|lista de precios|\d+)$/i.test(t)) continue;
-
-      const tienePrecioOCodigo =
-        /(\$|USD|\d+[.,]\d{2})/i.test(t) ||
-        /\b([A-Z]{2,5}[-./]?\d{2,7}[A-Z0-9-]*)\b/.test(t);
-
-      if (tienePrecioOCodigo) {
-        const parsed = parsearLineaProductoPdf(t, categoriasDisponibles);
-        if (parsed) {
-          candidatosPag.push({ ...parsed, _y: linea.y, _x: linea.x, _pagina: p });
-        }
-      }
-    }
-
-    // Asociar cada producto de la página con su imagen embebida más cercana
-    for (const prod of candidatosPag) {
-      let mejorImg = null;
-      let mejorDist = Infinity;
-
-      for (const img of imagenesPag) {
-        if (img.usada) continue;
-        const dist = Math.hypot((img.y - prod._y) * 1.4, (img.x - prod._x) * 0.4);
-        if (dist < mejorDist && dist < 260) {
-          mejorDist = dist;
-          mejorImg = img;
-        }
-      }
-
-      if (mejorImg) mejorImg.usada = true;
-
-      productos.push({
-        _tempId: `pdf_${p}_${productos.length}`,
-        seleccionado: true,
-        codigo_interno: prod.codigo_interno,
-        nombre: prod.nombre,
-        referencia: prod.referencia,
-        marca: prod.marca,
-        categoria: prod.categoria,
-        unidad_medida: prod.unidad_medida,
-        precio: prod.precio,
-        stock: prod.stock,
-        stock_minimo: prod.stock_minimo,
-        vehiculos_compatibles: prod.vehiculos_compatibles,
-        ubicacion: prod.ubicacion,
-        descripcion: `Importado de PDF (Pág. ${p})`,
-        fotoFile: mejorImg?.file || null,
-        fotoPreview: mejorImg?.previewUrl || '',
-        foto_url: '',
-      });
-    }
-
-    // Si en una página hubo fotos pero el texto era imagen (PDF escaneado), crear tarjetas con las fotos para editar rápido
-    if (candidatosPag.length === 0 && imagenesPag.length > 0) {
-      imagenesPag.forEach((img, idx) => {
-        productos.push({
-          _tempId: `pdf_img_${p}_${idx}`,
-          seleccionado: true,
-          codigo_interno: `PDF-P${p}-${idx + 1}`,
-          nombre: `Producto Página ${p} #${idx + 1}`,
-          referencia: '',
-          marca: '',
-          categoria: categoriasDisponibles[0] || 'Partes de Carros',
-          unidad_medida: 'Unidad',
-          precio: 0,
-          stock: 0,
-          stock_minimo: 5,
-          vehiculos_compatibles: '',
-          ubicacion: '',
-          descripcion: `Foto extraída de PDF (Pág. ${p})`,
-          fotoFile: img.file,
-          fotoPreview: img.previewUrl,
-          foto_url: '',
+      paginasProcesadas += 1;
+      if (onProgreso) {
+        onProgreso({
+          texto: `Analizando página ${p} de ${fin} (${productos.length} productos · ${totalImagenes} fotos)...`,
+          actual: paginasProcesadas,
+          total: totalPaginasRango,
         });
-      });
+      }
+
+      const pagina = await pdf.getPage(p);
+      const viewport = pagina.getViewport({ scale: 1.5 });
+      const offCanvas = document.createElement('canvas');
+      offCanvas.width = Math.max(1, Math.floor(viewport.width));
+      offCanvas.height = Math.max(1, Math.floor(viewport.height));
+      const offCtx = offCanvas.getContext('2d', { willReadFrequently: true });
+
+      try {
+        await pagina.render({ canvasContext: offCtx, viewport }).promise;
+
+        const [textContent, imagenesPag] = await Promise.all([
+          pagina.getTextContent(),
+          extraerImagenesDePaginaPdf(pagina, viewport, offCanvas, p),
+        ]);
+        totalImagenes += imagenesPag.length;
+
+        const itemsTexto = extraerItemsTextoCanvas(textContent, viewport);
+
+        // Detectar posible título de categoría en la parte superior de la página
+        const textoEncabezado = itemsTexto
+          .filter((it) => it.y < viewport.height * 0.11)
+          .map((it) => it.str)
+          .join(' ');
+
+        const esCuadricula = esLayoutCuadricula(imagenesPag);
+
+        if (esCuadricula && imagenesPag.length > 0) {
+          // ==================================================================
+          // MODO CUADRÍCULA: asignar cada texto a su tarjeta/foto más cercana
+          // ==================================================================
+          const textosPorTarjeta = imagenesPag.map(() => []);
+          const minYImagenes = Math.min(...imagenesPag.map((im) => im.minY));
+
+          for (const it of itemsTexto) {
+            // Saltar cabecera superior de página (logo / título / número de página)
+            if (it.y < minYImagenes - 48) continue;
+            if (it.y > viewport.height * 0.95 && /^\d{1,4}$/.test(it.str)) continue;
+
+            let mejorIdx = -1;
+            let mejorScore = Infinity;
+
+            for (let i = 0; i < imagenesPag.length; i++) {
+              const img = imagenesPag[i];
+              const dx = it.x - img.xCenter;
+              const dy = it.y - img.yCenter;
+
+              // Preferir texto debajo o a la derecha de la foto (layout estándar de catálogos)
+              const pesoY = dy >= -img.h * 0.6 ? 1.0 : 2.6;
+              const pesoX = Math.abs(dx) <= img.w * 0.75 ? 0.8 : 1.7;
+              const score = Math.hypot(dx * pesoX, dy * pesoY);
+
+              if (score < mejorScore) {
+                mejorScore = score;
+                mejorIdx = i;
+              }
+            }
+
+            if (mejorIdx !== -1 && mejorScore < Math.max(viewport.width, viewport.height) * 0.45) {
+              textosPorTarjeta[mejorIdx].push(it);
+            }
+          }
+
+          imagenesPag.forEach((img, idx) => {
+            const lineasCard = agruparItemsEnLineas(textosPorTarjeta[idx], 10);
+            const textoCompleto = lineasCard.map((l) => l.texto).join(' ').trim();
+            const parsed = parsearTextoProductoPdf(
+              textoCompleto,
+              categoriasDisponibles,
+              textoEncabezado
+            );
+
+            if (parsed) {
+              productos.push({
+                _tempId: `pdf_g_${p}_${idx}_${productos.length}`,
+                seleccionado: true,
+                ...parsed,
+                descripcion: `Importado de PDF (Pág. ${p})`,
+                fotoFile: img.file,
+                fotoPreview: img.previewUrl,
+                foto_url: '',
+              });
+            } else {
+              productos.push({
+                _tempId: `pdf_gi_${p}_${idx}_${productos.length}`,
+                seleccionado: true,
+                codigo_interno: `PDF-P${p}-${idx + 1}`,
+                referencia: '',
+                nombre: `Producto Pág. ${p} #${idx + 1}`,
+                marca: '',
+                categoria: detectarCategoriaPorTexto(textoEncabezado, categoriasDisponibles),
+                unidad_medida: 'Unidad',
+                precio: 0,
+                stock: 0,
+                stock_minimo: 5,
+                vehiculos_compatibles: '',
+                ubicacion: '',
+                descripcion: `Foto extraída de PDF (Pág. ${p})`,
+                fotoFile: img.file,
+                fotoPreview: img.previewUrl,
+                foto_url: '',
+              });
+            }
+          });
+        } else {
+          // ==================================================================
+          // MODO TABLA / LISTADO VERTICAL
+          // ==================================================================
+          const lineas = agruparItemsEnLineas(itemsTexto, 10);
+          const candidatosPag = [];
+
+          for (const linea of lineas) {
+            const t = linea.texto;
+            if (t.length < 4 || /^(p[áa]gina|page|cat[áa]logo|lista de precios|\d+)$/i.test(t)) {
+              continue;
+            }
+
+            const tieneCodigo = /\b([A-Z]{2,5}\d{2,5}[-./]\d{2,5}[A-Z0-9]*|[A-Z]{1,4}-\d{2,6}[A-Z0-9-]*)\b/.test(
+              t
+            );
+            const tienePrecio = /(\$|USD|\d+[.,]\d{1,2})/i.test(t);
+
+            if (tieneCodigo || tienePrecio) {
+              const parsed = parsearTextoProductoPdf(t, categoriasDisponibles, textoEncabezado);
+              if (parsed) {
+                candidatosPag.push({ ...parsed, _y: linea.y, _x: linea.x, _pagina: p });
+              }
+            } else if (
+              candidatosPag.length > 0 &&
+              Math.abs(linea.y - candidatosPag[candidatosPag.length - 1]._y) < 28 &&
+              t.length > 3
+            ) {
+              // Línea de continuación del nombre del producto anterior
+              const ult = candidatosPag[candidatosPag.length - 1];
+              if (ult.nombre.length < 65) {
+                ult.nombre = `${ult.nombre} ${t}`.replace(/\s+/g, ' ').trim();
+              }
+            }
+          }
+
+          for (const prod of candidatosPag) {
+            let mejorImg = null;
+            let mejorDist = Infinity;
+
+            for (const img of imagenesPag) {
+              if (img.usada) continue;
+              const dist = Math.hypot((img.yCenter - prod._y) * 1.5, (img.xCenter - prod._x) * 0.25);
+              if (dist < mejorDist && dist < viewport.height * 0.3) {
+                mejorDist = dist;
+                mejorImg = img;
+              }
+            }
+
+            if (mejorImg) mejorImg.usada = true;
+
+            productos.push({
+              _tempId: `pdf_t_${p}_${productos.length}`,
+              seleccionado: true,
+              codigo_interno: prod.codigo_interno,
+              nombre: prod.nombre,
+              referencia: prod.referencia,
+              marca: prod.marca,
+              categoria: prod.categoria,
+              unidad_medida: prod.unidad_medida,
+              precio: prod.precio,
+              stock: prod.stock,
+              stock_minimo: prod.stock_minimo,
+              vehiculos_compatibles: prod.vehiculos_compatibles,
+              ubicacion: prod.ubicacion,
+              descripcion: `Importado de PDF (Pág. ${p})`,
+              fotoFile: mejorImg?.file || null,
+              fotoPreview: mejorImg?.previewUrl || '',
+              foto_url: '',
+            });
+          }
+
+          if (candidatosPag.length === 0 && imagenesPag.length > 0) {
+            imagenesPag.forEach((img, idx) => {
+              productos.push({
+                _tempId: `pdf_img_${p}_${idx}`,
+                seleccionado: true,
+                codigo_interno: `PDF-P${p}-${idx + 1}`,
+                nombre: `Producto Página ${p} #${idx + 1}`,
+                referencia: '',
+                marca: '',
+                categoria: detectarCategoriaPorTexto(textoEncabezado, categoriasDisponibles),
+                unidad_medida: 'Unidad',
+                precio: 0,
+                stock: 0,
+                stock_minimo: 5,
+                vehiculos_compatibles: '',
+                ubicacion: '',
+                descripcion: `Foto extraída de PDF (Pág. ${p})`,
+                fotoFile: img.file,
+                fotoPreview: img.previewUrl,
+                foto_url: '',
+              });
+            });
+          }
+        }
+      } finally {
+        offCanvas.width = 0;
+        offCanvas.height = 0;
+        pagina.cleanup();
+      }
     }
+  } finally {
+    await pdf.destroy();
   }
 
   return {
     tipoArchivo: 'pdf',
     nombreArchivo: file.name,
+    totalPaginasPdf: pdf.numPages,
+    rangoAnalizado: `${inicio} - ${inicio + paginasProcesadas - 1}`,
     encabezados: [],
     mapeoInicial: {},
     filasCrudas: [],
     productos,
-    totalImagenesDetectadas: totalImagenes,
+    totalImagenesDetectadas: productos.filter((p) => p.fotoFile).length,
   };
 }

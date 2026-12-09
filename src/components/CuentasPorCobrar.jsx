@@ -1,8 +1,9 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import {
   Wallet, AlertTriangle, CheckCircle2, AlertCircle, Search, PlusCircle,
   Clock, Ban, Download, X, Receipt, ArrowDownRight, ArrowUpRight, Users,
+  Upload, Image as ImageIcon, Eye, ExternalLink, FileText,
 } from 'lucide-react';
 
 export default function CuentasPorCobrar({
@@ -19,9 +20,14 @@ export default function CuentasPorCobrar({
 
   const [ventaACobrar, setVentaACobrar] = useState(null);
   const [montoAbono, setMontoAbono] = useState('');
-  const [metodoAbono, setMetodoAbono] = useState('Efectivo ($)');
+  const [metodoAbono, setMetodoAbono] = useState('Pago Móvil');
   const [refAbono, setRefAbono] = useState('');
   const [notasAbono, setNotasAbono] = useState('');
+  const [archivoComprobante, setArchivoComprobante] = useState(null);
+  const [previewComprobante, setPreviewComprobante] = useState('');
+  const inputComprobanteRef = useRef(null);
+
+  const [comprobanteAmpliado, setComprobanteAmpliado] = useState(null);
   const [guardando, setGuardando] = useState(false);
   const [aviso, setAviso] = useState({ tipo: '', texto: '' });
 
@@ -170,12 +176,45 @@ export default function CuentasPorCobrar({
     });
   }, [cuentasEnriquecidas, filtroEstado, q]);
 
+  const limpiarComprobante = () => {
+    if (previewComprobante && previewComprobante.startsWith('blob:')) {
+      URL.revokeObjectURL(previewComprobante);
+    }
+    setArchivoComprobante(null);
+    setPreviewComprobante('');
+    if (inputComprobanteRef.current) inputComprobanteRef.current.value = '';
+  };
+
+  const cerrarModalCobro = () => {
+    limpiarComprobante();
+    setVentaACobrar(null);
+  };
+
   const abrirModalCobro = (cuenta) => {
+    limpiarComprobante();
     setVentaACobrar(cuenta);
     setMontoAbono(cuenta.saldo.toFixed(2));
-    setMetodoAbono(metodosActivos[0] || 'Efectivo ($)');
+    setMetodoAbono(
+      metodosActivos.find((m) => m.toLowerCase().includes('pago')) ||
+        metodosActivos[0] ||
+        'Pago Móvil'
+    );
     setRefAbono('');
     setNotasAbono('');
+  };
+
+  const handleSeleccionarComprobante = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 6 * 1024 * 1024) {
+      mostrarAviso('error', 'El capture o archivo supera los 6 MB.');
+      return;
+    }
+    if (previewComprobante && previewComprobante.startsWith('blob:')) {
+      URL.revokeObjectURL(previewComprobante);
+    }
+    setArchivoComprobante(file);
+    setPreviewComprobante(file.type.startsWith('image/') ? URL.createObjectURL(file) : '');
   };
 
   const handleConfirmarAbono = async (e) => {
@@ -194,14 +233,15 @@ export default function CuentasPorCobrar({
       metodoPago: metodoAbono,
       referencia: refAbono.trim(),
       notas: notasAbono.trim(),
+      archivoComprobante,
     });
 
     if (res?.ok) {
       mostrarAviso(
         'ok',
-        `Cobro de $${monto.toFixed(2)} registrado en el Haber para ${ventaACobrar.numero_documento || `#${ventaACobrar.id}`}.`
+        `Cobro de $${monto.toFixed(2)} registrado en el Haber${archivoComprobante ? ' con capture adjunto' : ''}.`
       );
-      setVentaACobrar(null);
+      cerrarModalCobro();
     } else {
       mostrarAviso('error', res?.error || 'No se pudo registrar el abono');
     }
@@ -229,6 +269,8 @@ export default function CuentasPorCobrar({
     XLSX.writeFile(wb, `cuentas_por_cobrar_${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
+  const esPdfUrl = (url) => /\.pdf($|\?)/i.test(String(url || ''));
+
   const inputBase =
     'w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500';
 
@@ -241,7 +283,7 @@ export default function CuentasPorCobrar({
           </h2>
           <p className="text-sm text-slate-500 dark:text-slate-400">
             {esAdmin
-              ? 'Control total de cartera: montos por cobrar, abonos recibidos, días de mora y estado de crédito'
+              ? 'Control total de cartera: montos por cobrar, abonos con capture de Pago Móvil, días de mora y estado de crédito'
               : 'Seguimiento de tus ventas cobradas (Haber) y saldos pendientes por cobrar (Debe)'}
           </p>
         </div>
@@ -608,6 +650,7 @@ export default function CuentasPorCobrar({
                   <th className="px-5 py-3">Documento</th>
                   <th className="px-5 py-3">Cliente</th>
                   <th className="px-5 py-3">Método / Ref.</th>
+                  <th className="px-5 py-3">Capture</th>
                   <th className="px-5 py-3">Notas</th>
                   <th className="px-5 py-3 text-right">Monto Cobrado</th>
                 </tr>
@@ -615,7 +658,7 @@ export default function CuentasPorCobrar({
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                 {(pagosClientes || []).length === 0 ? (
                   <tr>
-                    <td colSpan="6" className="px-5 py-8 text-center text-slate-400">
+                    <td colSpan="7" className="px-5 py-8 text-center text-slate-400">
                       Aún no se han registrado abonos o cobros en el Haber.
                     </td>
                   </tr>
@@ -643,6 +686,30 @@ export default function CuentasPorCobrar({
                           <span className="text-slate-500"> · Ref: {p.referencia_pago}</span>
                         )}
                       </td>
+                      <td className="px-5 py-3 whitespace-nowrap">
+                        {p.comprobante_url ? (
+                          esPdfUrl(p.comprobante_url) ? (
+                            <a
+                              href={p.comprobante_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-xs font-semibold hover:bg-indigo-100"
+                            >
+                              <FileText className="w-3.5 h-3.5" /> PDF
+                            </a>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setComprobanteAmpliado(p)}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-100 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" /> Ver capture
+                            </button>
+                          )
+                        ) : (
+                          <span className="text-xs text-slate-400">—</span>
+                        )}
+                      </td>
                       <td className="px-5 py-3 text-xs text-slate-500">{p.notas || '—'}</td>
                       <td className="px-5 py-3 text-right font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
                         +${Number(p.monto).toFixed(2)}
@@ -656,15 +723,16 @@ export default function CuentasPorCobrar({
         </div>
       )}
 
+      {/* Modal Registrar Cobro (Haber) + Capture de Pago Móvil */}
       {ventaACobrar && (
         <div
-          onClick={() => !guardando && setVentaACobrar(null)}
+          onClick={() => !guardando && cerrarModalCobro()}
           className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <form
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleConfirmarAbono}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl"
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-md w-full max-h-[92vh] overflow-y-auto p-6 space-y-4 shadow-2xl"
           >
             <div className="flex items-center justify-between">
               <div>
@@ -678,7 +746,7 @@ export default function CuentasPorCobrar({
               </div>
               <button
                 type="button"
-                onClick={() => setVentaACobrar(null)}
+                onClick={cerrarModalCobro}
                 className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -751,6 +819,64 @@ export default function CuentasPorCobrar({
                 />
               </div>
 
+              {/* Subir capture del Pago Móvil / Transferencia */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Capture del Pago Móvil / Comprobante (opcional)
+                </label>
+                <div className="space-y-2">
+                  <label className="flex items-center justify-center gap-2 w-full px-3 py-2.5 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 hover:border-indigo-500 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer transition">
+                    <Upload className="w-4 h-4 text-indigo-500 shrink-0" />
+                    <span className="truncate">
+                      {archivoComprobante
+                        ? archivoComprobante.name
+                        : 'Adjuntar capture (Imagen o PDF)'}
+                    </span>
+                    <input
+                      ref={inputComprobanteRef}
+                      type="file"
+                      accept="image/*,.pdf"
+                      onChange={handleSeleccionarComprobante}
+                      className="hidden"
+                    />
+                  </label>
+
+                  {archivoComprobante && (
+                    <div className="flex items-center justify-between gap-2 p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {previewComprobante ? (
+                          <img
+                            src={previewComprobante}
+                            alt="Capture"
+                            className="w-12 h-12 rounded-lg object-cover border border-emerald-300 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-10 h-10 rounded-lg bg-emerald-100 dark:bg-emerald-900 flex items-center justify-center text-emerald-700 dark:text-emerald-300 shrink-0">
+                            <ImageIcon className="w-5 h-5" />
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-emerald-800 dark:text-emerald-200 truncate">
+                            Capture listo para subir
+                          </p>
+                          <p className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80 truncate">
+                            {archivoComprobante.name}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={limpiarComprobante}
+                        className="p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/60 rounded-lg cursor-pointer shrink-0"
+                        title="Quitar archivo"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
               <div>
                 <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                   Notas
@@ -769,7 +895,7 @@ export default function CuentasPorCobrar({
               <button
                 type="button"
                 disabled={guardando}
-                onClick={() => setVentaACobrar(null)}
+                onClick={cerrarModalCobro}
                 className="px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-xl cursor-pointer"
               >
                 Cancelar
@@ -783,6 +909,63 @@ export default function CuentasPorCobrar({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Modal Ver Capture Ampliado */}
+      {comprobanteAmpliado && (
+        <div
+          onClick={() => setComprobanteAmpliado(null)}
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl"
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-slate-800">
+              <div>
+                <h4 className="font-bold text-slate-800 dark:text-white text-sm">
+                  Capture de Pago — {comprobanteAmpliado.metodo_pago}
+                </h4>
+                <p className="text-xs text-slate-500">
+                  {comprobanteAmpliado.clientes?.razon_social || 'Cliente General'} · $
+                  {Number(comprobanteAmpliado.monto).toFixed(2)}
+                  {comprobanteAmpliado.referencia_pago
+                    ? ` · Ref: ${comprobanteAmpliado.referencia_pago}`
+                    : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setComprobanteAmpliado(null)}
+                className="p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-slate-50 dark:bg-slate-950 flex items-center justify-center p-3">
+              <img
+                src={comprobanteAmpliado.comprobante_url}
+                alt="Comprobante de pago"
+                className="max-h-[70vh] w-auto object-contain rounded-lg"
+              />
+            </div>
+
+            <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex justify-between items-center text-xs">
+              <span className="text-slate-500">
+                {new Date(comprobanteAmpliado.fecha).toLocaleString('es-VE')}
+              </span>
+              <a
+                href={comprobanteAmpliado.comprobante_url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 px-3 py-1.5 bg-indigo-600 text-white font-semibold rounded-lg hover:bg-indigo-700"
+              >
+                <ExternalLink className="w-3.5 h-3.5" /> Abrir original
+              </a>
+            </div>
+          </div>
         </div>
       )}
     </div>

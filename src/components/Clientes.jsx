@@ -1,299 +1,290 @@
 import { useState, useMemo, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import {
-  UserPlus, Search, Upload, FileText, Sparkles, CheckCircle2, AlertCircle,
-  Pencil, Trash2, Check, X, FileSpreadsheet, ExternalLink, ShieldAlert,
-  Phone, Mail, MapPin, Building2, CreditCard, Eye, Users, DollarSign,
+  Building2, Plus, Search, Upload, FileSpreadsheet, FileText, Pencil, Trash2,
+  Check, X, AlertCircle, CheckCircle2, Phone, Mail, MapPin, User, ShieldAlert,
+  Wallet, ExternalLink, Loader2, Sparkles, ChevronLeft, ChevronRight, StopCircle,
+  Ban,
 } from 'lucide-react';
-import { extraerDatosRIF } from '../lib/rifParser';
+import {
+  analizarArchivoClientes,
+  extraerDatosDeDocumentoRif,
+  formatearRif,
+} from '../lib/clientesImporter';
 
-const normalizarClave = (str) =>
-  String(str || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .trim();
+const POR_PAGINA_IMP = 40;
 
 export default function Clientes({
   esAdmin,
-  clientes,
-  ventas,
+  clientes = [],
+  ventas = [],
   onCrearCliente,
   onActualizarCliente,
   onEliminarCliente,
   onImportarClientesMasivo,
   onIrACobranzas,
 }) {
-  const [mostrarFormulario, setMostrarFormulario] = useState(false);
   const [busqueda, setBusqueda] = useState('');
   const [filtroZona, setFiltroZona] = useState('todas');
-  const [filtroCredito, setFiltroCredito] = useState('todos');
+  const [filtroEstado, setFiltroEstado] = useState('todos');
 
-  const [form, setForm] = useState({
+  const [mostrarForm, setMostrarForm] = useState(false);
+  const [formCli, setFormCli] = useState({
     codigo_interno: '',
     razon_social: '',
     rif: '',
+    representante: '',
     telefono: '',
     correo: '',
     zona: '',
     direccion: '',
-    representante: '',
     limite_credito: '0',
     dias_credito_default: '15',
   });
   const [archivoRif, setArchivoRif] = useState(null);
-  const [leyendoRif, setLeyendoRif] = useState('');
-  const [textoDetectado, setTextoDetectado] = useState('');
-  const inputRifRef = useRef(null);
-  const inputExcelRef = useRef(null);
+  const [leyendoRif, setLeyendoRif] = useState(false);
 
   const [editando, setEditando] = useState(null);
   const [editArchivoRif, setEditArchivoRif] = useState(null);
-  const [fichaCliente, setFichaCliente] = useState(null);
+
+  const [modalMasivo, setModalMasivo] = useState(false);
+  const [arrastrando, setArrastrando] = useState(false);
+  const [progresoAnalisis, setProgresoAnalisis] = useState({
+    activo: false,
+    texto: '',
+    actual: 0,
+    total: 1,
+  });
+  const [resMasivo, setResMasivo] = useState(null);
+  const [itemsMasivo, setItemsMasivo] = useState([]);
+  const [busquedaMasivo, setBusquedaMasivo] = useState('');
+  const [paginaMasivo, setPaginaMasivo] = useState(1);
+  const [zonaMasiva, setZonaMasiva] = useState('');
+  const [creditoMasivo, setCreditoMasivo] = useState('');
+  const [diasMasivo, setDiasMasivo] = useState('');
+  const [importandoMasivo, setImportandoMasivo] = useState(false);
+  const [progresoSubida, setProgresoSubida] = useState({ actual: 0, total: 0 });
+  const [errorMasivo, setErrorMasivo] = useState('');
+
   const [guardando, setGuardando] = useState(false);
   const [aviso, setAviso] = useState({ tipo: '', texto: '' });
 
+  const inputMasivoRef = useRef(null);
+  const cancelAnalisisRef = useRef(false);
+
   const mostrarAviso = (tipo, texto) => {
     setAviso({ tipo, texto });
-    setTimeout(() => setAviso({ tipo: '', texto: '' }), 5500);
+    setTimeout(() => setAviso({ tipo: '', texto: '' }), 5000);
   };
 
-  const resumenCreditoPorCliente = useMemo(() => {
+  const saldosPorCliente = useMemo(() => {
     const mapa = {};
-    const hoy = Date.now();
-
+    const ahora = Date.now();
     (ventas || []).forEach((v) => {
       if (v.estado !== 'aprobado' || !v.cliente_id) return;
-      const total = Number(v.total || 0);
-      const pagado = v.estado_pago === 'pagado' ? total : Number(v.monto_pagado || 0);
-      const pendiente = Math.max(0, total - pagado);
-
-      if (!mapa[v.cliente_id]) {
-        mapa[v.cliente_id] = { deuda: 0, facturasPendientes: 0, vencidas: 0, maxDiasMora: 0 };
-      }
-
-      if (pendiente > 0.01) {
-        mapa[v.cliente_id].deuda += pendiente;
-        mapa[v.cliente_id].facturasPendientes += 1;
-
-        if (v.fecha_vencimiento) {
-          const diasMora = Math.floor((hoy - new Date(v.fecha_vencimiento).getTime()) / 86400000);
-          if (diasMora > 0) {
-            mapa[v.cliente_id].vencidas += 1;
-            mapa[v.cliente_id].maxDiasMora = Math.max(mapa[v.cliente_id].maxDiasMora, diasMora);
-          }
-        }
+      const tot = Number(v.total || 0);
+      const pag = v.estado_pago === 'pagado' ? tot : Number(v.monto_pagado || 0);
+      const saldo = Math.max(0, Number((tot - pag).toFixed(2)));
+      if (!mapa[v.cliente_id]) mapa[v.cliente_id] = { saldo: 0, vencidas: 0 };
+      mapa[v.cliente_id].saldo += saldo;
+      if (saldo > 0.01 && v.fecha_vencimiento && new Date(v.fecha_vencimiento).getTime() < ahora) {
+        mapa[v.cliente_id].vencidas += 1;
       }
     });
     return mapa;
   }, [ventas]);
 
-  const evaluarEstadoCredito = (cliente) => {
-    const info = resumenCreditoPorCliente[cliente.id] || {
-      deuda: 0,
-      facturasPendientes: 0,
-      vencidas: 0,
-      maxDiasMora: 0,
-    };
-    const limite = Number(cliente.limite_credito || 0);
-    const disponible = limite > 0 ? Math.max(0, limite - info.deuda) : 0;
+  const clientesEnriquecidos = useMemo(() => {
+    return (clientes || []).map((c) => {
+      const info = saldosPorCliente[c.id] || { saldo: 0, vencidas: 0 };
+      const limite = Number(c.limite_credito || 0);
+      const disponible = Math.max(0, limite - info.saldo);
+      const enMoraOSinCredito =
+        info.vencidas > 0 || (limite > 0 && info.saldo >= limite) || (limite === 0 && info.saldo > 0);
+      return {
+        ...c,
+        saldoActual: info.saldo,
+        cuotasVencidas: info.vencidas,
+        limite,
+        disponible,
+        enMoraOSinCredito,
+      };
+    });
+  }, [clientes, saldosPorCliente]);
 
-    let estado = 'ok';
-    let etiqueta = `Disp: $${disponible.toFixed(2)}`;
-    if (info.vencidas > 0) {
-      estado = 'bloqueado';
-      etiqueta = `SIN CRÉDITO (${info.maxDiasMora}d mora)`;
-    } else if (limite <= 0) {
-      estado = 'contado';
-      etiqueta = 'Solo Contado';
-    } else if (info.deuda >= limite) {
-      estado = 'bloqueado';
-      etiqueta = 'SIN CRÉDITO (Tope)';
-    }
-
-    return { ...info, limite, disponible, estado, etiqueta };
-  };
+  const zonasDisponibles = useMemo(() => {
+    return [...new Set(clientes.map((c) => (c.zona || '').trim()).filter(Boolean))].sort((a, b) =>
+      a.localeCompare(b)
+    );
+  }, [clientes]);
 
   const kpis = useMemo(() => {
-    let conDeuda = 0;
-    let sinCredito = 0;
-    let deudaTotal = 0;
-    clientes.forEach((c) => {
-      const cr = evaluarEstadoCredito(c);
-      if (cr.deuda > 0.01) {
-        conDeuda += 1;
-        deudaTotal += cr.deuda;
-      }
-      if (cr.estado === 'bloqueado') sinCredito += 1;
-    });
-    return { conDeuda, sinCredito, deudaTotal };
-  }, [clientes, resumenCreditoPorCliente]);
+    const saldoCartera = clientesEnriquecidos.reduce((a, c) => a + c.saldoActual, 0);
+    const sinCreditoMora = clientesEnriquecidos.filter((c) => c.enMoraOSinCredito).length;
+    return {
+      activos: clientesEnriquecidos.length,
+      zonas: zonasDisponibles.length,
+      saldoCartera,
+      sinCreditoMora,
+    };
+  }, [clientesEnriquecidos, zonasDisponibles]);
 
-  const zonasDisponibles = useMemo(
-    () =>
-      [...new Set(clientes.map((c) => (c.zona || '').trim()).filter(Boolean))].sort((a, b) =>
-        a.localeCompare(b)
-      ),
-    [clientes]
-  );
-
-  const q = busqueda.trim().toLowerCase();
   const clientesFiltrados = useMemo(() => {
-    return clientes.filter((c) => {
-      const coincideTexto =
-        !q ||
+    const q = busqueda.trim().toLowerCase();
+    return clientesEnriquecidos.filter((c) => {
+      if (filtroZona !== 'todas' && (c.zona || '').trim() !== filtroZona) return false;
+      if (filtroEstado === 'con_saldo' && c.saldoActual <= 0.01) return false;
+      if (filtroEstado === 'mora' && !c.enMoraOSinCredito) return false;
+      if (filtroEstado === 'al_dia' && c.enMoraOSinCredito) return false;
+
+      if (!q) return true;
+      return (
         (c.codigo_interno || '').toLowerCase().includes(q) ||
         (c.razon_social || '').toLowerCase().includes(q) ||
         (c.rif || '').toLowerCase().includes(q) ||
         (c.representante || '').toLowerCase().includes(q) ||
         (c.zona || '').toLowerCase().includes(q) ||
         (c.telefono || '').toLowerCase().includes(q) ||
-        (c.correo || '').toLowerCase().includes(q);
-
-      if (!coincideTexto) return false;
-      if (filtroZona !== 'todas' && (c.zona || '').trim() !== filtroZona) return false;
-
-      if (filtroCredito !== 'todos') {
-        const cr = evaluarEstadoCredito(c);
-        if (filtroCredito === 'sin_credito' && cr.estado !== 'bloqueado') return false;
-        if (filtroCredito === 'con_deuda' && cr.deuda <= 0.01) return false;
-        if (filtroCredito === 'al_dia' && cr.deuda > 0.01) return false;
-      }
-      return true;
-    });
-  }, [clientes, q, filtroZona, filtroCredito, resumenCreditoPorCliente]);
-
-  const handleSeleccionarRif = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 10 * 1024 * 1024) {
-      mostrarAviso('error', 'El archivo supera 10 MB.');
-      return;
-    }
-
-    setArchivoRif(file);
-    setTextoDetectado('');
-    setLeyendoRif('Analizando documento del RIF...');
-
-    try {
-      const datos = await extraerDatosRIF(file, (estado) => setLeyendoRif(estado));
-      const encontrados = [];
-
-      setForm((prev) => ({
-        ...prev,
-        rif: datos.rif || prev.rif,
-        razon_social: datos.razon_social || prev.razon_social,
-        direccion: datos.direccion || prev.direccion,
-        telefono: datos.telefono || prev.telefono,
-        correo: datos.correo || prev.correo,
-        zona: datos.zona || prev.zona,
-      }));
-
-      if (datos.rif) encontrados.push('RIF');
-      if (datos.razon_social) encontrados.push('Razón Social');
-      if (datos.direccion) encontrados.push('Dirección');
-      if (datos.zona) encontrados.push('Zona');
-      if (datos.telefono) encontrados.push('Teléfono');
-      if (datos.correo) encontrados.push('Correo');
-
-      setTextoDetectado(datos.textoCrudo || '');
-
-      if (encontrados.length > 0) {
-        mostrarAviso(
-          'ok',
-          `Documento anexado y transcrito automáticamente (${encontrados.join(', ')}). Revisa los campos y guarda.`
-        );
-      } else {
-        mostrarAviso(
-          'ok',
-          'Documento RIF anexado. No se detectó texto claro para autocompletar; puedes llenar los datos manualmente.'
-        );
-      }
-    } catch (err) {
-      mostrarAviso(
-        'error',
-        `Archivo anexado, pero no se pudo leer automáticamente: ${err.message}`
+        (c.correo || '').toLowerCase().includes(q)
       );
-    } finally {
-      setLeyendoRif('');
-    }
-  };
+    });
+  }, [clientesEnriquecidos, filtroZona, filtroEstado, busqueda]);
 
-  const generarSiguienteCodigo = () => {
+  const itemsMasivoFiltrados = useMemo(() => {
+    const q = busquedaMasivo.trim().toLowerCase();
+    if (!q) return itemsMasivo;
+    return itemsMasivo.filter(
+      (it) =>
+        (it.codigo_interno || '').toLowerCase().includes(q) ||
+        (it.razon_social || '').toLowerCase().includes(q) ||
+        (it.rif || '').toLowerCase().includes(q) ||
+        (it.telefono || '').toLowerCase().includes(q) ||
+        (it.zona || '').toLowerCase().includes(q)
+    );
+  }, [itemsMasivo, busquedaMasivo]);
+
+  const totalPagsMasivo = Math.max(1, Math.ceil(itemsMasivoFiltrados.length / POR_PAGINA_IMP));
+  const pagMasivoSegura = Math.min(paginaMasivo, totalPagsMasivo);
+  const itemsMasivoPagina = useMemo(() => {
+    const ini = (pagMasivoSegura - 1) * POR_PAGINA_IMP;
+    return itemsMasivoFiltrados.slice(ini, ini + POR_PAGINA_IMP);
+  }, [itemsMasivoFiltrados, pagMasivoSegura]);
+
+  const siguienteCodigo = useMemo(() => {
     const nums = clientes
       .map((c) => parseInt(String(c.codigo_interno || '').replace(/\D/g, ''), 10))
       .filter((n) => !isNaN(n));
-    const siguiente = (nums.length > 0 ? Math.max(...nums) : 0) + 1;
-    return `CLI-${String(siguiente).padStart(4, '0')}`;
+    const next = (nums.length > 0 ? Math.max(...nums) : clientes.length) + 1;
+    return `CLI-${String(next).padStart(3, '0')}`;
+  }, [clientes]);
+
+  const handleSubirRifIndividual = async (file, esEdicion = false) => {
+    if (!file) return;
+    if (file.size > 8 * 1024 * 1024) {
+      mostrarAviso('error', 'El archivo del RIF supera 8 MB.');
+      return;
+    }
+
+    if (esEdicion) setEditArchivoRif(file);
+    else setArchivoRif(file);
+
+    setLeyendoRif(true);
+    try {
+      const datos = await extraerDatosDeDocumentoRif(file);
+      if (esEdicion) {
+        setEditando((prev) =>
+          prev
+            ? {
+                ...prev,
+                rif: prev.rif || datos.rif || '',
+                razon_social: prev.razon_social || datos.razon_social || '',
+                direccion: prev.direccion || datos.direccion || '',
+              }
+            : prev
+        );
+      } else {
+        setFormCli((prev) => ({
+          ...prev,
+          rif: datos.rif || prev.rif,
+          razon_social: prev.razon_social || datos.razon_social || '',
+          direccion: prev.direccion || datos.direccion || '',
+        }));
+      }
+      if (datos.rif || datos.razon_social) {
+        mostrarAviso('ok', 'Datos del RIF leídos automáticamente. Verifica antes de guardar.');
+      }
+    } catch {
+      // Conservar archivo adjunto si falla OCR
+    } finally {
+      setLeyendoRif(false);
+    }
   };
 
-  const handleCrear = async (e) => {
+  const handleCrearCliente = async (e) => {
     e.preventDefault();
-    if (!form.razon_social.trim() || guardando) return;
+    if (!formCli.razon_social.trim() || guardando) return;
     setGuardando(true);
 
-    const codigo = (form.codigo_interno.trim() || generarSiguienteCodigo()).toUpperCase();
     const res = await onCrearCliente({
-      codigo_interno: codigo,
-      razon_social: form.razon_social.trim(),
-      rif: form.rif.trim().toUpperCase(),
-      telefono: form.telefono.trim(),
-      correo: form.correo.trim().toLowerCase(),
-      zona: form.zona.trim(),
-      direccion: form.direccion.trim(),
-      representante: form.representante.trim(),
-      limite_credito: Math.max(0, parseFloat(form.limite_credito || '0') || 0),
-      dias_credito_default: Math.max(0, parseInt(form.dias_credito_default || '15', 10) || 15),
+      codigo_interno: (formCli.codigo_interno.trim() || siguienteCodigo).toUpperCase(),
+      razon_social: formCli.razon_social.trim(),
+      rif: formCli.rif ? formatearRif(formCli.rif) : '',
+      representante: formCli.representante.trim(),
+      telefono: formCli.telefono.trim(),
+      correo: formCli.correo.trim().toLowerCase(),
+      zona: formCli.zona.trim(),
+      direccion: formCli.direccion.trim(),
+      limite_credito: Math.max(0, parseFloat(formCli.limite_credito) || 0),
+      dias_credito_default: Math.max(0, parseInt(formCli.dias_credito_default || '15', 10) || 0),
       archivoRif,
     });
 
     if (res?.ok) {
-      mostrarAviso('ok', `Cliente "${form.razon_social.trim()}" (${codigo}) registrado.`);
-      setForm({
+      mostrarAviso('ok', `Cliente "${formCli.razon_social.trim()}" registrado correctamente.`);
+      setFormCli({
         codigo_interno: '',
         razon_social: '',
         rif: '',
+        representante: '',
         telefono: '',
         correo: '',
         zona: '',
         direccion: '',
-        representante: '',
         limite_credito: '0',
         dias_credito_default: '15',
       });
       setArchivoRif(null);
-      setTextoDetectado('');
-      if (inputRifRef.current) inputRifRef.current.value = '';
+      setMostrarForm(false);
     } else {
-      mostrarAviso('error', res?.error || 'No se pudo registrar el cliente');
+      mostrarAviso('error', res?.error || 'No se pudo guardar el cliente');
     }
     setGuardando(false);
   };
 
-  const handleGuardarEdicion = async () => {
+  const handleGuardarEdicion = async (e) => {
+    e.preventDefault();
     if (!editando || guardando) return;
     setGuardando(true);
     const res = await onActualizarCliente(
       editando.id,
       {
         codigo_interno: (editando.codigo_interno || '').trim().toUpperCase(),
-        razon_social: editando.razon_social.trim(),
-        rif: (editando.rif || '').trim().toUpperCase(),
+        razon_social: (editando.razon_social || '').trim(),
+        rif: editando.rif ? formatearRif(editando.rif) : '',
+        representante: (editando.representante || '').trim(),
         telefono: (editando.telefono || '').trim(),
         correo: (editando.correo || '').trim().toLowerCase(),
         zona: (editando.zona || '').trim(),
         direccion: (editando.direccion || '').trim(),
-        representante: (editando.representante || '').trim(),
-        limite_credito: Math.max(0, parseFloat(editando.limite_credito || '0') || 0),
-        dias_credito_default: Math.max(0, parseInt(editando.dias_credito_default || '15', 10) || 15),
+        limite_credito: Math.max(0, parseFloat(editando.limite_credito) || 0),
+        dias_credito_default: Math.max(0, parseInt(editando.dias_credito_default || '15', 10) || 0),
         documento_rif_url: editando.documento_rif_url || '',
         documento_rif_nombre: editando.documento_rif_nombre || '',
       },
       editArchivoRif
     );
-
     if (res?.ok) {
-      mostrarAviso('ok', 'Datos del cliente actualizados.');
+      mostrarAviso('ok', 'Cliente actualizado.');
       setEditando(null);
       setEditArchivoRif(null);
     } else {
@@ -302,98 +293,183 @@ export default function Clientes({
     setGuardando(false);
   };
 
-  const descargarPlantillaClientes = () => {
+  const descargarPlantillaExcel = () => {
     const ejemplo = [
       {
-        codigo_interno: 'CLI-0001',
-        razon_social: 'Repuestos El Motor C.A.',
-        rif: 'J-40123456-7',
-        telefono: '0414-5551234',
-        correo: 'compras@elmotor.com',
-        zona: 'Caracas',
-        direccion: 'Av. Principal de Boleíta, Local 4',
-        representante: 'José Martínez',
-        limite_credito: 1500,
+        codigo_interno: 'CLI-001',
+        razon_social: 'REPUESTOS EL PROGRESO C.A.',
+        rif: 'J-30123456-7',
+        representante: 'Carlos Mendoza',
+        telefono: '0414-1234567',
+        correo: 'compras@progreso.com',
+        zona: 'Caracas - El Paraíso',
+        direccion: 'Av. Páez, Local 12',
+        limite_credito: 500,
         dias_credito_default: 15,
-      },
-      {
-        codigo_interno: 'CLI-0002',
-        razon_social: 'Moto Partes Miranda S.R.L.',
-        rif: 'J-50987654-1',
-        telefono: '0424-7778899',
-        correo: 'ventas@motopartes.com',
-        zona: 'Los Teques',
-        direccion: 'Calle Bermúdez, Galpón 2',
-        representante: 'Luis González',
-        limite_credito: 800,
-        dias_credito_default: 7,
       },
     ];
     const ws = XLSX.utils.json_to_sheet(ejemplo);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Clientes');
-    XLSX.writeFile(wb, 'plantilla_carga_clientes_chispa_speed_7.xlsx');
+    XLSX.writeFile(wb, 'plantilla_clientes.xlsx');
   };
 
-  const handleCargaMasiva = async (e) => {
-    const file = e.target.files?.[0];
+  const reiniciarMasivo = () => {
+    cancelAnalisisRef.current = true;
+    setResMasivo(null);
+    setItemsMasivo([]);
+    setBusquedaMasivo('');
+    setPaginaMasivo(1);
+    setErrorMasivo('');
+    setZonaMasiva('');
+    setCreditoMasivo('');
+    setDiasMasivo('');
+    setProgresoAnalisis({ activo: false, texto: '', actual: 0, total: 1 });
+    setProgresoSubida({ actual: 0, total: 0 });
+    if (inputMasivoRef.current) inputMasivoRef.current.value = '';
+  };
+
+  const procesarArchivoMasivo = async (file) => {
     if (!file) return;
-    setGuardando(true);
+    cancelAnalisisRef.current = false;
+    setErrorMasivo('');
+    setResMasivo(null);
+    setItemsMasivo([]);
+    setPaginaMasivo(1);
+    setProgresoAnalisis({
+      activo: true,
+      texto: `Analizando "${file.name}"...`,
+      actual: 0,
+      total: 100,
+    });
+
     try {
-      const buffer = await file.arrayBuffer();
-      const wb = XLSX.read(buffer, { type: 'array' });
-      const hoja = wb.Sheets[wb.SheetNames[0]];
-      const filas = XLSX.utils.sheet_to_json(hoja, { defval: '' });
-
-      let contador = clientes.length + 1;
-      const lote = [];
-
-      for (const fila of filas) {
-        const norm = {};
-        Object.entries(fila).forEach(([k, v]) => {
-          norm[normalizarClave(k)] = v;
-        });
-
-        const razon = String(
-          norm.razon_social || norm.cliente || norm.nombre || norm.empresa || ''
-        ).trim();
-        if (!razon) continue;
-
-        const cod = String(norm.codigo_interno || norm.codigo || '').trim().toUpperCase();
-        lote.push({
-          codigo_interno: cod || `CLI-${String(contador++).padStart(4, '0')}`,
-          razon_social: razon,
-          rif: String(norm.rif || '').trim().toUpperCase(),
-          telefono: String(norm.telefono || norm.celular || '').trim(),
-          correo: String(norm.correo || norm.email || '').trim().toLowerCase(),
-          zona: String(norm.zona || norm.ciudad || '').trim(),
-          direccion: String(norm.direccion || norm.domicilio || '').trim(),
-          representante: String(norm.representante || norm.contacto || '').trim(),
-          limite_credito: Math.max(0, parseFloat(norm.limite_credito || norm.credito || 0) || 0),
-          dias_credito_default: Math.max(
-            0,
-            parseInt(norm.dias_credito_default || norm.dias_credito || 15, 10) || 15
-          ),
-        });
-      }
-
-      if (lote.length === 0) {
-        mostrarAviso('error', 'No se encontraron filas válidas (se requiere la columna "razon_social").');
-      } else {
-        const res = await onImportarClientesMasivo(lote);
-        if (res?.ok) {
-          mostrarAviso('ok', `Se importaron/actualizaron ${lote.length} clientes correctamente.`);
-        } else {
-          mostrarAviso('error', res?.error || 'Error en la carga masiva de clientes');
-        }
+      const codigosExistentes = clientes.map((c) => c.codigo_interno);
+      const res = await analizarArchivoClientes(
+        file,
+        codigosExistentes,
+        (prog) => setProgresoAnalisis({ activo: true, ...prog }),
+        cancelAnalisisRef
+      );
+      setResMasivo(res);
+      setItemsMasivo(res.clientes || []);
+      if ((res.clientes || []).length === 0) {
+        setErrorMasivo(
+          'No se detectaron filas de clientes en este archivo. Verifica que el archivo tenga texto legible o columnas de clientes.'
+        );
       }
     } catch (err) {
-      mostrarAviso('error', `Error leyendo el archivo: ${err.message}`);
+      setErrorMasivo(`No se pudo leer el archivo: ${err.message}`);
     } finally {
-      setGuardando(false);
-      if (inputExcelRef.current) inputExcelRef.current.value = '';
+      setProgresoAnalisis({ activo: false, texto: '', actual: 0, total: 1 });
     }
   };
+
+  const actualizarItemMasivo = (tempId, campo, valor) => {
+    setItemsMasivo((prev) =>
+      prev.map((it) => (it._tempId === tempId ? { ...it, [campo]: valor } : it))
+    );
+  };
+
+  const eliminarItemMasivo = (tempId) => {
+    setItemsMasivo((prev) => prev.filter((it) => it._tempId !== tempId));
+  };
+
+  const toggleVisiblesMasivo = (marcar) => {
+    const ids = new Set(itemsMasivoFiltrados.map((i) => i._tempId));
+    setItemsMasivo((prev) =>
+      prev.map((it) => (ids.has(it._tempId) ? { ...it, seleccionado: marcar } : it))
+    );
+  };
+
+  const aplicarZonaMasiva = () => {
+    if (!zonaMasiva.trim()) return;
+    setItemsMasivo((prev) =>
+      prev.map((it) => (it.seleccionado ? { ...it, zona: zonaMasiva.trim() } : it))
+    );
+  };
+
+  const aplicarCreditoMasivo = () => {
+    const val = parseFloat(creditoMasivo);
+    if (isNaN(val) || val < 0) return;
+    setItemsMasivo((prev) =>
+      prev.map((it) => (it.seleccionado ? { ...it, limite_credito: val } : it))
+    );
+  };
+
+  const aplicarDiasMasivo = () => {
+    const val = parseInt(diasMasivo, 10);
+    if (isNaN(val) || val < 0) return;
+    setItemsMasivo((prev) =>
+      prev.map((it) => (it.seleccionado ? { ...it, dias_credito_default: val } : it))
+    );
+  };
+
+  const seleccionadosMasivo = itemsMasivo.filter(
+    (it) => it.seleccionado && String(it.razon_social || '').trim()
+  );
+
+  const confirmarImportacionMasiva = async () => {
+    if (seleccionadosMasivo.length === 0 || importandoMasivo) return;
+    setImportandoMasivo(true);
+    setErrorMasivo('');
+
+    const vistos = new Set();
+    const loteLimpio = seleccionadosMasivo.map((it, idx) => {
+      let cod = String(it.codigo_interno || `CLI-${idx + 1}`).trim().toUpperCase();
+      if (vistos.has(cod)) {
+        let s = 2;
+        while (vistos.has(`${cod}-${s}`)) s += 1;
+        cod = `${cod}-${s}`;
+      }
+      vistos.add(cod);
+
+      return {
+        codigo_interno: cod,
+        razon_social: String(it.razon_social || '').trim(),
+        rif: it.rif ? formatearRif(it.rif) : '',
+        representante: String(it.representante || '').trim(),
+        telefono: String(it.telefono || '').trim(),
+        correo: String(it.correo || '').trim().toLowerCase(),
+        zona: String(it.zona || '').trim(),
+        direccion: String(it.direccion || '').trim(),
+        limite_credito: Math.max(0, Number(it.limite_credito || 0)),
+        dias_credito_default: Math.max(0, parseInt(it.dias_credito_default ?? 15, 10) || 0),
+        activo: true,
+      };
+    });
+
+    setProgresoSubida({ actual: 0, total: loteLimpio.length });
+
+    for (let i = 0; i < loteLimpio.length; i += 80) {
+      const chunk = loteLimpio.slice(i, i + 80);
+      const res = await onImportarClientesMasivo(chunk);
+      if (!res?.ok) {
+        setErrorMasivo(res?.error || 'Error guardando el lote de clientes.');
+        setImportandoMasivo(false);
+        return;
+      }
+      setProgresoSubida({
+        actual: Math.min(loteLimpio.length, i + chunk.length),
+        total: loteLimpio.length,
+      });
+    }
+
+    setImportandoMasivo(false);
+    reiniciarMasivo();
+    setModalMasivo(false);
+    mostrarAviso('ok', `Se importaron ${loteLimpio.length} cliente(s) correctamente.`);
+  };
+
+  const pctAnalisis =
+    progresoAnalisis.total > 0
+      ? Math.min(100, Math.round((progresoAnalisis.actual / progresoAnalisis.total) * 100))
+      : 0;
+
+  const pctSubida =
+    progresoSubida.total > 0
+      ? Math.min(100, Math.round((progresoSubida.actual / progresoSubida.total) * 100))
+      : 0;
 
   const inputBase =
     'w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500';
@@ -406,90 +482,42 @@ export default function Clientes({
             Directorio de Clientes y Crédito
           </h2>
           <p className="text-sm text-slate-500 dark:text-slate-400">
-            Código interno, RIF con lectura automática desde PDF/foto, zonas y control de crédito
+            Código interno, RIF con lectura automática desde PDF/foto, carga masiva universal y
+            control de crédito
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setMostrarFormulario(!mostrarFormulario)}
-            className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm cursor-pointer transition"
-          >
-            <UserPlus className="w-4 h-4" />
-            {mostrarFormulario ? 'Ocultar Formulario' : '+ Nuevo Cliente'}
-          </button>
+        {esAdmin && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setMostrarForm(!mostrarForm)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-xs cursor-pointer transition"
+            >
+              <Plus className="w-4 h-4" />
+              {mostrarForm ? 'Ocultar Formulario' : '+ Nuevo Cliente'}
+            </button>
 
-          <button
-            type="button"
-            onClick={descargarPlantillaClientes}
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-xs font-semibold rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-          >
-            <FileSpreadsheet className="w-4 h-4 text-emerald-600" /> Plantilla Excel
-          </button>
+            <button
+              type="button"
+              onClick={descargarPlantillaExcel}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-4 h-4 text-emerald-500" /> Plantilla Excel
+            </button>
 
-          <label className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold rounded-xl cursor-pointer">
-            <Upload className="w-4 h-4" /> Carga Masiva Clientes
-            <input
-              ref={inputExcelRef}
-              type="file"
-              accept=".xlsx,.xls,.csv"
-              onChange={handleCargaMasiva}
-              className="hidden"
-            />
-          </label>
-        </div>
-      </div>
-
-      {/* KPIs rápidos de clientes */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex items-center justify-between">
-          <div>
-            <p className="text-xs font-medium text-slate-500">Clientes Activos</p>
-            <p className="text-xl font-extrabold text-slate-800 dark:text-white mt-0.5">
-              {clientes.length}
-            </p>
+            <button
+              type="button"
+              onClick={() => {
+                reiniciarMasivo();
+                setModalMasivo(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-slate-950 text-xs font-extrabold rounded-xl shadow-xs cursor-pointer transition"
+            >
+              <Upload className="w-4 h-4" /> Carga Masiva (PDF / Excel / Foto)
+            </button>
           </div>
-          <div className="p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400">
-            <Users className="w-5 h-5" />
-          </div>
-        </div>
-
-        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex items-center justify-between">
-          <div>
-            <p className="text-xs font-medium text-slate-500">Zonas Cubiertas</p>
-            <p className="text-xl font-extrabold text-slate-800 dark:text-white mt-0.5">
-              {zonasDisponibles.length}
-            </p>
-          </div>
-          <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400">
-            <MapPin className="w-5 h-5" />
-          </div>
-        </div>
-
-        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex items-center justify-between">
-          <div>
-            <p className="text-xs font-medium text-slate-500">Saldo en Cartera</p>
-            <p className="text-xl font-extrabold text-amber-600 dark:text-amber-400 mt-0.5">
-              ${kpis.deudaTotal.toFixed(2)}
-            </p>
-          </div>
-          <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400">
-            <DollarSign className="w-5 h-5" />
-          </div>
-        </div>
-
-        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex items-center justify-between">
-          <div>
-            <p className="text-xs font-medium text-slate-500">Sin Crédito / Mora</p>
-            <p className="text-xl font-extrabold text-rose-600 dark:text-rose-400 mt-0.5">
-              {kpis.sinCredito}
-            </p>
-          </div>
-          <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400">
-            <ShieldAlert className="w-5 h-5" />
-          </div>
-        </div>
+        )}
       </div>
 
       {aviso.texto && (
@@ -509,58 +537,96 @@ export default function Clientes({
         </div>
       )}
 
-      {mostrarFormulario && (
-        <form
-          onSubmit={handleCrear}
-          className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4"
-        >
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
-            <div className="flex items-center gap-2 text-slate-800 dark:text-white font-bold">
-              <UserPlus className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-              <h3>Registrar Nuevo Cliente</h3>
-            </div>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex items-center justify-between">
+          <div>
+            <p className="text-xs font-medium text-slate-500">Clientes Activos</p>
+            <p className="text-2xl font-extrabold text-slate-800 dark:text-white mt-0.5">
+              {kpis.activos}
+            </p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400">
+            <Building2 className="w-5 h-5" />
+          </div>
+        </div>
 
-            <label className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-xs font-bold cursor-pointer transition">
-              <Sparkles className="w-4 h-4 text-amber-500" />
-              <span>
-                {leyendoRif
-                  ? leyendoRif
-                  : archivoRif
-                    ? `RIF anexado: ${archivoRif.name}`
-                    : 'Anexar PDF / Foto del RIF (Autocompletar)'}
-              </span>
+        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex items-center justify-between">
+          <div>
+            <p className="text-xs font-medium text-slate-500">Zonas Cubiertas</p>
+            <p className="text-2xl font-extrabold text-slate-800 dark:text-white mt-0.5">
+              {kpis.zonas}
+            </p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400">
+            <MapPin className="w-5 h-5" />
+          </div>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex items-center justify-between">
+          <div>
+            <p className="text-xs font-medium text-slate-500">Saldo en Cartera</p>
+            <p className="text-2xl font-extrabold text-amber-600 dark:text-amber-400 mt-0.5">
+              ${kpis.saldoCartera.toFixed(2)}
+            </p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400">
+            <Wallet className="w-5 h-5" />
+          </div>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex items-center justify-between">
+          <div>
+            <p className="text-xs font-medium text-slate-500">Sin Crédito / Mora</p>
+            <p className="text-2xl font-extrabold text-rose-600 dark:text-rose-400 mt-0.5">
+              {kpis.sinCreditoMora}
+            </p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400">
+            <ShieldAlert className="w-5 h-5" />
+          </div>
+        </div>
+      </div>
+
+      {esAdmin && mostrarForm && (
+        <form
+          onSubmit={handleCrearCliente}
+          className="bg-white dark:bg-slate-900 p-6 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+            <h3 className="font-bold text-slate-800 dark:text-white flex items-center gap-2">
+              <Building2 className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+              Registrar Nuevo Cliente
+            </h3>
+
+            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-xs font-bold cursor-pointer hover:bg-amber-100">
+              {leyendoRif ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" /> Leyendo RIF...
+                </>
+              ) : (
+                <>
+                  <Upload className="w-3.5 h-3.5" />
+                  {archivoRif ? `RIF: ${archivoRif.name}` : 'Adjuntar / Leer RIF (PDF o Foto)'}
+                </>
+              )}
               <input
-                ref={inputRifRef}
                 type="file"
-                accept=".pdf,image/*"
-                onChange={handleSeleccionarRif}
-                disabled={Boolean(leyendoRif)}
+                onChange={(e) => handleSubirRifIndividual(e.target.files?.[0], false)}
                 className="hidden"
               />
             </label>
           </div>
 
-          {textoDetectado && (
-            <details className="text-xs bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl p-2.5">
-              <summary className="cursor-pointer font-semibold text-indigo-600 dark:text-indigo-400">
-                Ver texto transcrito del documento RIF
-              </summary>
-              <pre className="mt-2 whitespace-pre-wrap text-[11px] text-slate-600 dark:text-slate-300 font-mono max-h-32 overflow-y-auto">
-                {textoDetectado}
-              </pre>
-            </details>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
                 Código Interno
               </label>
               <input
                 type="text"
-                placeholder={`Auto (${generarSiguienteCodigo()})`}
-                value={form.codigo_interno}
-                onChange={(e) => setForm({ ...form, codigo_interno: e.target.value })}
+                placeholder={`Auto (${siguienteCodigo})`}
+                value={formCli.codigo_interno}
+                onChange={(e) => setFormCli({ ...formCli, codigo_interno: e.target.value })}
                 className={inputBase}
               />
             </div>
@@ -572,22 +638,35 @@ export default function Clientes({
               <input
                 type="text"
                 required
-                placeholder="Ej: Inversiones Auto Repuestos C.A."
-                value={form.razon_social}
-                onChange={(e) => setForm({ ...form, razon_social: e.target.value })}
+                placeholder="Ej: Inversiones El Éxito Grande C.A."
+                value={formCli.razon_social}
+                onChange={(e) => setFormCli({ ...formCli, razon_social: e.target.value })}
                 className={inputBase}
               />
             </div>
 
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                RIF
+                RIF / Cédula
               </label>
               <input
                 type="text"
-                placeholder="J-12345678-9"
-                value={form.rif}
-                onChange={(e) => setForm({ ...form, rif: e.target.value })}
+                placeholder="J-30700229-8"
+                value={formCli.rif}
+                onChange={(e) => setFormCli({ ...formCli, rif: e.target.value })}
+                className={inputBase}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Representante / Contacto
+              </label>
+              <input
+                type="text"
+                placeholder="Nombre del encargado"
+                value={formCli.representante}
+                onChange={(e) => setFormCli({ ...formCli, representante: e.target.value })}
                 className={inputBase}
               />
             </div>
@@ -598,9 +677,9 @@ export default function Clientes({
               </label>
               <input
                 type="text"
-                placeholder="0414-0000000"
-                value={form.telefono}
-                onChange={(e) => setForm({ ...form, telefono: e.target.value })}
+                placeholder="0424-0000000"
+                value={formCli.telefono}
+                onChange={(e) => setFormCli({ ...formCli, telefono: e.target.value })}
                 className={inputBase}
               />
             </div>
@@ -612,100 +691,88 @@ export default function Clientes({
               <input
                 type="email"
                 placeholder="cliente@correo.com"
-                value={form.correo}
-                onChange={(e) => setForm({ ...form, correo: e.target.value })}
+                value={formCli.correo}
+                onChange={(e) => setFormCli({ ...formCli, correo: e.target.value })}
                 className={inputBase}
               />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Zona / Sector
-              </label>
-              <input
-                type="text"
-                list="lista-zonas-clientes"
-                placeholder="Ej: Caracas, Los Teques"
-                value={form.zona}
-                onChange={(e) => setForm({ ...form, zona: e.target.value })}
-                className={inputBase}
-              />
-              <datalist id="lista-zonas-clientes">
-                {zonasDisponibles.map((z) => (
-                  <option key={z} value={z} />
-                ))}
-              </datalist>
             </div>
 
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Representante / Contacto
+                Zona / Ciudad
               </label>
               <input
                 type="text"
-                placeholder="Ej: Pedro Gómez"
-                value={form.representante}
-                onChange={(e) => setForm({ ...form, representante: e.target.value })}
+                placeholder="Ej: Caracas, El Paraíso"
+                value={formCli.zona}
+                onChange={(e) => setFormCli({ ...formCli, zona: e.target.value })}
                 className={inputBase}
               />
             </div>
 
             <div className="lg:col-span-2">
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Dirección / Domicilio Fiscal
+                Dirección Fiscal / Entrega
               </label>
               <input
                 type="text"
-                placeholder="Dirección exacta de entrega o fiscal"
-                value={form.direccion}
-                onChange={(e) => setForm({ ...form, direccion: e.target.value })}
+                placeholder="Dirección completa..."
+                value={formCli.direccion}
+                onChange={(e) => setFormCli({ ...formCli, direccion: e.target.value })}
                 className={inputBase}
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Crédito ($)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={form.limite_credito}
-                  onChange={(e) => setForm({ ...form, limite_credito: e.target.value })}
-                  className={inputBase}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Plazo (días)
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  value={form.dias_credito_default}
-                  onChange={(e) => setForm({ ...form, dias_credito_default: e.target.value })}
-                  className={inputBase}
-                />
-              </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Límite de Crédito ($)
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={formCli.limite_credito}
+                onChange={(e) => setFormCli({ ...formCli, limite_credito: e.target.value })}
+                className={inputBase}
+              />
             </div>
 
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                Días de Crédito
+              </label>
+              <input
+                type="number"
+                min="0"
+                max="180"
+                value={formCli.dias_credito_default}
+                onChange={(e) => setFormCli({ ...formCli, dias_credito_default: e.target.value })}
+                className={inputBase}
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setMostrarForm(false)}
+              className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-xl cursor-pointer"
+            >
+              Cancelar
+            </button>
             <button
               type="submit"
-              disabled={guardando || Boolean(leyendoRif)}
-              className="w-full flex items-center justify-center gap-1.5 px-4 py-2 bg-indigo-600 text-white text-sm font-bold rounded-xl hover:bg-indigo-700 disabled:bg-indigo-400 cursor-pointer"
+              disabled={guardando}
+              className="inline-flex items-center gap-1.5 px-5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-400 text-white text-xs font-bold rounded-xl cursor-pointer"
             >
               <Check className="w-4 h-4" />
-              {guardando ? 'Guardando...' : 'Guardar'}
+              {guardando ? 'Guardando...' : 'Guardar Cliente'}
             </button>
           </div>
         </form>
       )}
 
-      <div className="flex flex-col lg:flex-row gap-3 justify-between">
+      <div className="flex flex-col xl:flex-row gap-3 justify-between">
         <div className="flex flex-col sm:flex-row gap-2.5 flex-1">
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
@@ -714,14 +781,14 @@ export default function Clientes({
               placeholder="Buscar por código interno, razón social, RIF, representante, zona o teléfono..."
               value={busqueda}
               onChange={(e) => setBusqueda(e.target.value)}
-              className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>
 
           <select
             value={filtroZona}
             onChange={(e) => setFiltroZona(e.target.value)}
-            className="px-3.5 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 sm:w-48"
+            className="px-3 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 sm:w-48"
           >
             <option value="todas">Todas las zonas</option>
             {zonasDisponibles.map((z) => (
@@ -732,20 +799,21 @@ export default function Clientes({
           </select>
         </div>
 
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-1.5">
           {[
-            { id: 'todos', label: `Todos (${clientes.length})` },
-            { id: 'con_deuda', label: 'Con Saldo' },
-            { id: 'sin_credito', label: 'Sin Crédito / Mora' },
+            { id: 'todos', label: `Todos (${clientesEnriquecidos.length})` },
+            { id: 'con_saldo', label: 'Con Saldo' },
+            { id: 'mora', label: 'Sin Crédito / Mora' },
             { id: 'al_dia', label: 'Al Día' },
           ].map((tab) => (
             <button
               key={tab.id}
-              onClick={() => setFiltroCredito(tab.id)}
-              className={`px-3 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
-                filtroCredito === tab.id
+              type="button"
+              onClick={() => setFiltroEstado(tab.id)}
+              className={`px-3 py-2 rounded-xl text-xs font-bold cursor-pointer transition ${
+                filtroEstado === tab.id
                   ? 'bg-indigo-600 text-white'
-                  : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800'
               }`}
             >
               {tab.label}
@@ -754,7 +822,7 @@ export default function Clientes({
         </div>
       </div>
 
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 uppercase text-xs">
@@ -769,419 +837,807 @@ export default function Clientes({
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
               {clientesFiltrados.length === 0 ? (
                 <tr>
-                  <td colSpan="5" className="px-5 py-8 text-center text-slate-400">
+                  <td colSpan="5" className="px-5 py-10 text-center text-slate-400">
                     No se encontraron clientes registrados con estos filtros.
                   </td>
                 </tr>
               ) : (
-                clientesFiltrados.map((c) => {
-                  const enEdicion = editando?.id === c.id;
-                  const cr = evaluarEstadoCredito(c);
+                clientesFiltrados.map((c) => (
+                  <tr key={c.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 align-top">
+                    <td className="px-4 py-3">
+                      <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                        <span className="font-mono text-[11px] font-bold bg-amber-500/20 text-amber-800 dark:text-amber-300 px-1.5 py-0.5 rounded">
+                          {c.codigo_interno}
+                        </span>
+                        {c.rif && (
+                          <span className="font-mono text-[11px] bg-slate-800 text-white px-1.5 py-0.5 rounded">
+                            {c.rif}
+                          </span>
+                        )}
+                      </div>
+                      <p className="font-bold text-slate-800 dark:text-white">{c.razon_social}</p>
+                      {c.direccion && (
+                        <p className="text-xs text-slate-500 mt-0.5 line-clamp-2">{c.direccion}</p>
+                      )}
+                    </td>
 
-                  return (
-                    <tr
-                      key={c.id}
-                      className="hover:bg-slate-50 dark:hover:bg-slate-800/50 align-top"
-                    >
-                      <td className="px-4 py-3 max-w-xs">
-                        {enEdicion ? (
-                          <div className="space-y-1.5">
-                            <div className="grid grid-cols-2 gap-1.5">
-                              <input
-                                type="text"
-                                value={editando.codigo_interno}
-                                onChange={(e) =>
-                                  setEditando({ ...editando, codigo_interno: e.target.value })
-                                }
-                                className="px-2 py-1 bg-white dark:bg-slate-800 border border-indigo-400 rounded text-xs font-mono"
-                                placeholder="Código"
-                              />
-                              <input
-                                type="text"
-                                value={editando.rif || ''}
-                                onChange={(e) => setEditando({ ...editando, rif: e.target.value })}
-                                className="px-2 py-1 bg-white dark:bg-slate-800 border border-indigo-400 rounded text-xs font-mono"
-                                placeholder="RIF"
-                              />
-                            </div>
-                            <input
-                              type="text"
-                              value={editando.razon_social}
-                              onChange={(e) =>
-                                setEditando({ ...editando, razon_social: e.target.value })
-                              }
-                              className="px-2 py-1 bg-white dark:bg-slate-800 border border-indigo-400 rounded w-full text-sm font-medium"
-                              placeholder="Razón Social"
-                            />
-                            <input
-                              type="text"
-                              value={editando.direccion || ''}
-                              onChange={(e) =>
-                                setEditando({ ...editando, direccion: e.target.value })
-                              }
-                              className="px-2 py-1 bg-white dark:bg-slate-800 border border-indigo-400 rounded w-full text-xs"
-                              placeholder="Dirección"
-                            />
-                          </div>
-                        ) : (
-                          <div>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-mono text-[11px] font-bold bg-amber-500/20 text-amber-800 dark:text-amber-300 px-1.5 py-0.5 rounded">
-                                {c.codigo_interno}
-                              </span>
-                              {c.rif && (
-                                <span className="font-mono text-[11px] font-semibold bg-slate-800 dark:bg-slate-700 text-white px-1.5 py-0.5 rounded">
-                                  {c.rif}
-                                </span>
-                              )}
-                            </div>
+                    <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-300 space-y-1">
+                      {c.representante && (
+                        <p className="flex items-center gap-1 font-semibold">
+                          <User className="w-3.5 h-3.5 text-slate-400 shrink-0" /> {c.representante}
+                        </p>
+                      )}
+                      {c.telefono && (
+                        <p className="flex items-center gap-1">
+                          <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" /> {c.telefono}
+                        </p>
+                      )}
+                      {c.correo && (
+                        <p className="flex items-center gap-1">
+                          <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" /> {c.correo}
+                        </p>
+                      )}
+                      {c.zona && (
+                        <p className="flex items-center gap-1 text-indigo-600 dark:text-indigo-400 font-semibold">
+                          <MapPin className="w-3.5 h-3.5 shrink-0" /> {c.zona}
+                        </p>
+                      )}
+                    </td>
+
+                    <td className="px-4 py-3 whitespace-nowrap text-xs">
+                      {c.documento_rif_url ? (
+                        <a
+                          href={c.documento_rif_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-semibold hover:bg-indigo-100"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" /> Ver RIF
+                        </a>
+                      ) : (
+                        <span className="text-slate-400">Sin adjunto</span>
+                      )}
+                    </td>
+
+                    <td className="px-4 py-3 whitespace-nowrap text-xs space-y-1">
+                      <p>
+                        Límite: <strong>${c.limite.toFixed(2)}</strong> ({c.dias_credito_default || 0}d)
+                      </p>
+                      <p>
+                        Saldo:{' '}
+                        <strong
+                          className={
+                            c.saldoActual > 0.01
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-emerald-600 dark:text-emerald-400'
+                          }
+                        >
+                          ${c.saldoActual.toFixed(2)}
+                        </strong>
+                      </p>
+                      {c.enMoraOSinCredito && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-100 dark:bg-red-950/70 text-red-700 dark:text-red-300 font-bold text-[10px]">
+                          <Ban className="w-3 h-3" />
+                          {c.cuotasVencidas > 0 ? `${c.cuotasVencidas} vencida(s)` : 'Sin crédito'}
+                        </span>
+                      )}
+                    </td>
+
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1">
+                        {c.saldoActual > 0.01 && onIrACobranzas && (
+                          <button
+                            type="button"
+                            onClick={onIrACobranzas}
+                            className="p-1.5 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 rounded-lg cursor-pointer"
+                            title="Ir a Cobranzas"
+                          >
+                            <Wallet className="w-4 h-4" />
+                          </button>
+                        )}
+                        {esAdmin && (
+                          <>
                             <button
                               type="button"
-                              onClick={() => setFichaCliente(c)}
-                              className="font-bold text-slate-800 dark:text-slate-100 hover:text-indigo-600 dark:hover:text-indigo-400 mt-1 text-left cursor-pointer"
-                            >
-                              {c.razon_social}
-                            </button>
-                            {c.direccion && (
-                              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
-                                {c.direccion}
-                              </p>
-                            )}
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="px-4 py-3 text-xs">
-                        {enEdicion ? (
-                          <div className="space-y-1.5 w-48">
-                            <input
-                              type="text"
-                              value={editando.representante || ''}
-                              onChange={(e) =>
-                                setEditando({ ...editando, representante: e.target.value })
-                              }
-                              className="px-2 py-1 bg-white dark:bg-slate-800 border border-indigo-400 rounded w-full text-xs"
-                              placeholder="Representante"
-                            />
-                            <input
-                              type="text"
-                              value={editando.telefono || ''}
-                              onChange={(e) =>
-                                setEditando({ ...editando, telefono: e.target.value })
-                              }
-                              className="px-2 py-1 bg-white dark:bg-slate-800 border border-indigo-400 rounded w-full text-xs"
-                              placeholder="Teléfono"
-                            />
-                            <input
-                              type="email"
-                              value={editando.correo || ''}
-                              onChange={(e) => setEditando({ ...editando, correo: e.target.value })}
-                              className="px-2 py-1 bg-white dark:bg-slate-800 border border-indigo-400 rounded w-full text-xs"
-                              placeholder="Correo"
-                            />
-                            <input
-                              type="text"
-                              value={editando.zona || ''}
-                              onChange={(e) => setEditando({ ...editando, zona: e.target.value })}
-                              className="px-2 py-1 bg-white dark:bg-slate-800 border border-indigo-400 rounded w-full text-xs"
-                              placeholder="Zona"
-                            />
-                          </div>
-                        ) : (
-                          <div className="space-y-1 text-slate-600 dark:text-slate-300">
-                            {c.representante && (
-                              <p className="font-semibold text-slate-800 dark:text-slate-100">
-                                Rep: {c.representante}
-                              </p>
-                            )}
-                            {c.zona && (
-                              <p className="inline-flex items-center gap-1 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 px-2 py-0.5 rounded-md font-medium">
-                                <MapPin className="w-3 h-3" /> {c.zona}
-                              </p>
-                            )}
-                            {c.telefono && (
-                              <p className="flex items-center gap-1">
-                                <Phone className="w-3 h-3 text-slate-400" /> {c.telefono}
-                              </p>
-                            )}
-                            {c.correo && (
-                              <p className="flex items-center gap-1 truncate max-w-[200px]">
-                                <Mail className="w-3 h-3 text-slate-400 shrink-0" /> {c.correo}
-                              </p>
-                            )}
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        {enEdicion ? (
-                          <label className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs cursor-pointer">
-                            <Upload className="w-3.5 h-3.5" />
-                            {editArchivoRif ? editArchivoRif.name.slice(0, 14) : 'Subir RIF'}
-                            <input
-                              type="file"
-                              accept=".pdf,image/*"
-                              onChange={(e) => setEditArchivoRif(e.target.files?.[0] || null)}
-                              className="hidden"
-                            />
-                          </label>
-                        ) : c.documento_rif_url ? (
-                          <a
-                            href={c.documento_rif_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-xs font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-900/60"
-                          >
-                            <FileText className="w-3.5 h-3.5" />
-                            Ver RIF
-                            <ExternalLink className="w-3 h-3" />
-                          </a>
-                        ) : (
-                          <span className="text-xs text-slate-400 italic">Sin archivo</span>
-                        )}
-                      </td>
-
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        {enEdicion ? (
-                          <div className="space-y-1.5 w-28">
-                            <input
-                              type="number"
-                              step="0.01"
-                              min="0"
-                              value={editando.limite_credito}
-                              onChange={(e) =>
-                                setEditando({ ...editando, limite_credito: e.target.value })
-                              }
-                              className="px-2 py-1 bg-white dark:bg-slate-800 border border-indigo-400 rounded w-full text-xs"
-                              placeholder="Límite $"
-                            />
-                            <input
-                              type="number"
-                              min="0"
-                              value={editando.dias_credito_default}
-                              onChange={(e) =>
-                                setEditando({ ...editando, dias_credito_default: e.target.value })
-                              }
-                              className="px-2 py-1 bg-white dark:bg-slate-800 border border-indigo-400 rounded w-full text-xs"
-                              placeholder="Días plazo"
-                            />
-                          </div>
-                        ) : (
-                          <div className="space-y-1">
-                            <div className="text-xs text-slate-600 dark:text-slate-300">
-                              Límite: <strong>${cr.limite.toFixed(2)}</strong> ({c.dias_credito_default || 0}d)
-                            </div>
-                            {cr.deuda > 0.01 && (
-                              <div className="text-xs font-bold text-rose-600 dark:text-rose-400">
-                                Debe: ${cr.deuda.toFixed(2)}
-                              </div>
-                            )}
-                            <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-full ${
-                                cr.estado === 'bloqueado'
-                                  ? 'bg-red-100 dark:bg-red-950/70 text-red-700 dark:text-red-300'
-                                  : cr.estado === 'contado'
-                                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                                    : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
-                              }`}
-                            >
-                              {cr.estado === 'bloqueado' && <ShieldAlert className="w-3 h-3" />}
-                              {cr.etiqueta}
-                            </span>
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="px-4 py-3 text-right whitespace-nowrap">
-                        {enEdicion ? (
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              onClick={handleGuardarEdicion}
-                              disabled={guardando}
-                              className="p-1.5 bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 rounded-lg cursor-pointer"
-                              title="Guardar"
-                            >
-                              <Check className="w-4 h-4" />
-                            </button>
-                            <button
-                              onClick={() => {
-                                setEditando(null);
-                                setEditArchivoRif(null);
-                              }}
-                              className="p-1.5 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 rounded-lg cursor-pointer"
-                              title="Cancelar"
-                            >
-                              <X className="w-4 h-4" />
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              onClick={() => setFichaCliente(c)}
-                              className="p-1.5 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 rounded-lg cursor-pointer"
-                              title="Ver Ficha"
-                            >
-                              <Eye className="w-4 h-4" />
-                            </button>
-                            <button
                               onClick={() => {
                                 setEditando({ ...c });
                                 setEditArchivoRif(null);
                               }}
-                              className="p-1.5 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
-                              title="Editar"
+                              className="p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
+                              title="Editar cliente"
                             >
                               <Pencil className="w-4 h-4" />
                             </button>
-                            {esAdmin && (
-                              <button
-                                onClick={() => {
-                                  if (confirm(`¿Desactivar al cliente "${c.razon_social}"?`)) {
-                                    onEliminarCliente(c.id);
-                                  }
-                                }}
-                                className="p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-lg cursor-pointer"
-                                title="Eliminar cliente"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            )}
-                          </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (confirm(`¿Desactivar a "${c.razon_social}" del directorio?`)) {
+                                  onEliminarCliente(c.id);
+                                }
+                              }}
+                              className="p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-lg cursor-pointer"
+                              title="Eliminar cliente"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </>
                         )}
-                      </td>
-                    </tr>
-                  );
-                })
+                      </div>
+                    </td>
+                  </tr>
+                ))
               )}
             </tbody>
           </table>
         </div>
       </div>
 
-      {fichaCliente && (() => {
-        const cr = evaluarEstadoCredito(fichaCliente);
-        return (
-          <div
-            onClick={() => setFichaCliente(null)}
-            className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4"
+      {esAdmin && editando && (
+        <div
+          onClick={() => !guardando && setEditando(null)}
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleGuardarEdicion}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-2xl"
           >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-lg w-full overflow-hidden shadow-2xl"
-            >
-              <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
-                <div>
-                  <div className="flex items-center gap-2 mb-1">
-                    <span className="font-mono text-xs font-bold bg-amber-500/20 text-amber-800 dark:text-amber-300 px-2 py-0.5 rounded">
-                      {fichaCliente.codigo_interno}
-                    </span>
-                    {fichaCliente.rif && (
-                      <span className="font-mono text-xs font-semibold bg-slate-800 text-white px-2 py-0.5 rounded">
-                        {fichaCliente.rif}
-                      </span>
-                    )}
-                  </div>
-                  <h3 className="font-bold text-lg text-slate-800 dark:text-white">
-                    {fichaCliente.razon_social}
-                  </h3>
-                </div>
-                <button
-                  onClick={() => setFichaCliente(null)}
-                  className="p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+              <h4 className="font-bold text-lg text-slate-800 dark:text-white">Editar Cliente</h4>
+              <button
+                type="button"
+                onClick={() => setEditando(null)}
+                className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Código Interno
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editando.codigo_interno || ''}
+                  onChange={(e) => setEditando({ ...editando, codigo_interno: e.target.value })}
+                  className={inputBase}
+                />
               </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  RIF / Cédula
+                </label>
+                <input
+                  type="text"
+                  value={editando.rif || ''}
+                  onChange={(e) => setEditando({ ...editando, rif: e.target.value })}
+                  className={inputBase}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Razón Social *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editando.razon_social || ''}
+                  onChange={(e) => setEditando({ ...editando, razon_social: e.target.value })}
+                  className={inputBase}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Representante
+                </label>
+                <input
+                  type="text"
+                  value={editando.representante || ''}
+                  onChange={(e) => setEditando({ ...editando, representante: e.target.value })}
+                  className={inputBase}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Teléfono
+                </label>
+                <input
+                  type="text"
+                  value={editando.telefono || ''}
+                  onChange={(e) => setEditando({ ...editando, telefono: e.target.value })}
+                  className={inputBase}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Correo
+                </label>
+                <input
+                  type="email"
+                  value={editando.correo || ''}
+                  onChange={(e) => setEditando({ ...editando, correo: e.target.value })}
+                  className={inputBase}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Zona
+                </label>
+                <input
+                  type="text"
+                  value={editando.zona || ''}
+                  onChange={(e) => setEditando({ ...editando, zona: e.target.value })}
+                  className={inputBase}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Dirección
+                </label>
+                <input
+                  type="text"
+                  value={editando.direccion || ''}
+                  onChange={(e) => setEditando({ ...editando, direccion: e.target.value })}
+                  className={inputBase}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Límite de Crédito ($)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={editando.limite_credito ?? 0}
+                  onChange={(e) => setEditando({ ...editando, limite_credito: e.target.value })}
+                  className={inputBase}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Días de Crédito
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  max="180"
+                  value={editando.dias_credito_default ?? 15}
+                  onChange={(e) =>
+                    setEditando({ ...editando, dias_credito_default: e.target.value })
+                  }
+                  className={inputBase}
+                />
+              </div>
+            </div>
 
-              <div className="p-5 space-y-4 text-sm">
-                <div className="grid grid-cols-3 gap-2 text-center">
-                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70">
-                    <p className="text-[11px] text-slate-500">Límite Crédito</p>
-                    <p className="font-bold text-slate-800 dark:text-white">
-                      ${cr.limite.toFixed(2)}
-                    </p>
-                  </div>
-                  <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40">
-                    <p className="text-[11px] text-rose-600 dark:text-rose-400">Deuda Actual</p>
-                    <p className="font-bold text-rose-700 dark:text-rose-300">
-                      ${cr.deuda.toFixed(2)}
-                    </p>
-                  </div>
-                  <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40">
-                    <p className="text-[11px] text-emerald-700 dark:text-emerald-400">Disponible</p>
-                    <p className="font-bold text-emerald-700 dark:text-emerald-300">
-                      ${cr.disponible.toFixed(2)}
-                    </p>
-                  </div>
+            <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 text-xs">
+              <span className="truncate text-slate-600 dark:text-slate-300">
+                {editArchivoRif
+                  ? `Nuevo archivo: ${editArchivoRif.name}`
+                  : editando.documento_rif_nombre || 'Sin documento RIF adjunto'}
+              </span>
+              <label className="px-3 py-1.5 bg-indigo-600 text-white font-bold rounded-lg cursor-pointer shrink-0">
+                Subir / Cambiar RIF
+                <input
+                  type="file"
+                  onChange={(e) => handleSubirRifIndividual(e.target.files?.[0], true)}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={guardando}
+                onClick={() => setEditando(null)}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-xl cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={guardando}
+                className="px-5 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 rounded-xl cursor-pointer"
+              >
+                {guardando ? 'Guardando...' : 'Guardar Cambios'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {esAdmin && modalMasivo && (
+        <div
+          onClick={() => !importandoMasivo && !progresoAnalisis.activo && setModalMasivo(false)}
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-6xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden"
+          >
+            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 bg-gradient-to-r from-amber-500/10 via-indigo-500/10 to-transparent">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 rounded-xl bg-amber-500 text-slate-950">
+                  <Sparkles className="w-5 h-5" />
                 </div>
-
-                {cr.estado === 'bloqueado' && (
-                  <div className="flex items-center gap-2 p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs font-semibold">
-                    <ShieldAlert className="w-4 h-4 shrink-0" />
-                    Este cliente actualmente NO TIENE CRÉDITO disponible ({cr.etiqueta}).
-                  </div>
-                )}
-
-                <div className="space-y-2 text-xs text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/40 p-4 rounded-xl">
-                  <p className="flex items-center gap-2">
-                    <Building2 className="w-4 h-4 text-slate-400" />
-                    <strong>Representante:</strong> {fichaCliente.representante || 'No registrado'}
+                <div>
+                  <h3 className="text-lg font-bold text-slate-800 dark:text-white">
+                    Carga Masiva de Clientes (Cualquier Archivo)
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Acepta PDF (texto o escaneado), Excel (.xlsx/.xls), CSV, Imágenes (OCR), TXT y
+                    JSON
                   </p>
-                  <p className="flex items-center gap-2">
-                    <MapPin className="w-4 h-4 text-slate-400" />
-                    <strong>Zona:</strong> {fichaCliente.zona || 'Sin zona'}
-                  </p>
-                  <p className="flex items-center gap-2">
-                    <Phone className="w-4 h-4 text-slate-400" />
-                    <strong>Teléfono:</strong> {fichaCliente.telefono || 'No registrado'}
-                  </p>
-                  <p className="flex items-center gap-2">
-                    <Mail className="w-4 h-4 text-slate-400" />
-                    <strong>Correo:</strong> {fichaCliente.correo || 'No registrado'}
-                  </p>
-                  <p className="flex items-center gap-2">
-                    <CreditCard className="w-4 h-4 text-slate-400" />
-                    <strong>Plazo estándar:</strong> {fichaCliente.dias_credito_default || 0} días
-                  </p>
-                  {fichaCliente.direccion && (
-                    <p className="pt-1 border-t border-slate-200 dark:border-slate-700">
-                      <strong>Dirección:</strong> {fichaCliente.direccion}
-                    </p>
-                  )}
                 </div>
+              </div>
+              <button
+                type="button"
+                disabled={importandoMasivo}
+                onClick={() => {
+                  cancelAnalisisRef.current = true;
+                  setModalMasivo(false);
+                }}
+                className="p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
 
-                <div className="flex flex-wrap justify-between items-center gap-2 pt-1">
-                  {fichaCliente.documento_rif_url ? (
-                    <a
-                      href={fichaCliente.documento_rif_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 text-white text-xs font-semibold rounded-xl hover:bg-emerald-700"
-                    >
-                      <FileText className="w-4 h-4" /> Abrir Documento RIF
-                    </a>
-                  ) : (
-                    <span className="text-xs text-slate-400">Sin archivo RIF adjunto</span>
-                  )}
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {errorMasivo && (
+                <div className="flex items-start gap-2 px-4 py-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs font-medium">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{errorMasivo}</span>
+                </div>
+              )}
 
-                  {onIrACobranzas && (
+              {!resMasivo && !progresoAnalisis.activo && (
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setArrastrando(true);
+                  }}
+                  onDragLeave={() => setArrastrando(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setArrastrando(false);
+                    const file = e.dataTransfer.files?.[0];
+                    if (file) procesarArchivoMasivo(file);
+                  }}
+                  className={`border-2 border-dashed rounded-2xl p-10 text-center transition ${
+                    arrastrando
+                      ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/30'
+                      : 'border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-950/40'
+                  }`}
+                >
+                  <div className="flex items-center justify-center gap-4 mb-4">
+                    <div className="p-3.5 rounded-2xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400">
+                      <FileText className="w-8 h-8" />
+                    </div>
+                    <div className="p-3.5 rounded-2xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400">
+                      <FileSpreadsheet className="w-8 h-8" />
+                    </div>
+                  </div>
+
+                  <h4 className="text-base font-bold text-slate-800 dark:text-white">
+                    Arrastra tu listado de clientes en PDF, Excel, CSV, foto o texto aquí
+                  </h4>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 max-w-lg mx-auto mt-1.5 leading-relaxed">
+                    Detecta automáticamente código interno, razón social, RIF, teléfonos, correos,
+                    zonas y direcciones para que los revises antes de importarlos.
+                  </p>
+
+                  <label className="mt-5 inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold rounded-xl shadow-sm cursor-pointer transition">
+                    <Upload className="w-4 h-4" />
+                    Seleccionar Archivo de Clientes
+                    <input
+                      ref={inputMasivoRef}
+                      type="file"
+                      onChange={(e) => procesarArchivoMasivo(e.target.files?.[0])}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              )}
+
+              {progresoAnalisis.activo && (
+                <div className="py-12 px-6 text-center space-y-4">
+                  <Loader2 className="w-10 h-10 text-indigo-600 dark:text-indigo-400 animate-spin mx-auto" />
+                  <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
+                    {progresoAnalisis.texto}
+                  </p>
+                  <div className="max-w-md mx-auto space-y-1.5">
+                    <div className="w-full bg-slate-200 dark:bg-slate-800 h-2.5 rounded-full overflow-hidden">
+                      <div
+                        className="bg-indigo-600 h-2.5 transition-all duration-200"
+                        style={{ width: `${pctAnalisis}%` }}
+                      />
+                    </div>
+                    <p className="text-xs text-slate-500">{pctAnalisis}% completado</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      cancelAnalisisRef.current = true;
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold rounded-xl cursor-pointer"
+                  >
+                    <StopCircle className="w-4 h-4" /> Detener y usar lo detectado
+                  </button>
+                </div>
+              )}
+
+              {resMasivo && !progresoAnalisis.activo && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-slate-800 dark:text-white">
+                        {resMasivo.nombreArchivo}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-700 font-semibold">
+                        {resMasivo.detalleFormato}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-bold">
+                        {itemsMasivo.length} cliente(s) detectado(s)
+                      </span>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => {
-                        setFichaCliente(null);
-                        onIrACobranzas();
-                      }}
-                      className="px-3.5 py-2 bg-indigo-600 text-white text-xs font-semibold rounded-xl hover:bg-indigo-700 cursor-pointer"
+                      disabled={importandoMasivo}
+                      onClick={reiniciarMasivo}
+                      className="px-3 py-1.5 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold rounded-lg cursor-pointer"
                     >
-                      Ir a Cuentas por Cobrar
+                      Cambiar archivo
                     </button>
+                  </div>
+
+                  {itemsMasivo.length > 0 && (
+                    <>
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <div className="relative flex-1 min-w-[180px] max-w-xs">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+                          <input
+                            type="text"
+                            placeholder="Filtrar clientes detectados..."
+                            value={busquedaMasivo}
+                            onChange={(e) => {
+                              setBusquedaMasivo(e.target.value);
+                              setPaginaMasivo(1);
+                            }}
+                            className="w-full pl-8 pr-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
+                          />
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => toggleVisiblesMasivo(true)}
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 font-semibold cursor-pointer"
+                        >
+                          Marcar visibles
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleVisiblesMasivo(false)}
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 font-semibold cursor-pointer"
+                        >
+                          Desmarcar visibles
+                        </button>
+
+                        <div className="flex items-center gap-1.5 ml-auto flex-wrap">
+                          <input
+                            type="text"
+                            placeholder="Zona masiva..."
+                            value={zonaMasiva}
+                            onChange={(e) => setZonaMasiva(e.target.value)}
+                            className="px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs w-28"
+                          />
+                          <button
+                            type="button"
+                            onClick={aplicarZonaMasiva}
+                            className="px-2.5 py-1.5 bg-indigo-600 text-white rounded-lg font-semibold cursor-pointer"
+                          >
+                            Aplicar
+                          </button>
+
+                          <input
+                            type="number"
+                            min="0"
+                            step="10"
+                            placeholder="Crédito $..."
+                            value={creditoMasivo}
+                            onChange={(e) => setCreditoMasivo(e.target.value)}
+                            className="px-2 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs w-24"
+                          />
+                          <button
+                            type="button"
+                            onClick={aplicarCreditoMasivo}
+                            className="px-2.5 py-1.5 bg-amber-500 text-slate-950 rounded-lg font-bold cursor-pointer"
+                          >
+                            Aplicar
+                          </button>
+
+                          <input
+                            type="number"
+                            min="0"
+                            placeholder="Días..."
+                            value={diasMasivo}
+                            onChange={(e) => setDiasMasivo(e.target.value)}
+                            className="px-2 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs w-16"
+                          />
+                          <button
+                            type="button"
+                            onClick={aplicarDiasMasivo}
+                            className="px-2.5 py-1.5 bg-emerald-600 text-white rounded-lg font-semibold cursor-pointer"
+                          >
+                            Aplicar
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                        <div className="overflow-x-auto max-h-[42vh]">
+                          <table className="w-full text-left text-xs">
+                            <thead className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 uppercase sticky top-0 z-10">
+                              <tr>
+                                <th className="px-2.5 py-2 w-8">OK</th>
+                                <th className="px-2.5 py-2 min-w-[95px]">Código</th>
+                                <th className="px-2.5 py-2 min-w-[200px]">Razón Social *</th>
+                                <th className="px-2.5 py-2 min-w-[115px]">RIF</th>
+                                <th className="px-2.5 py-2 min-w-[115px]">Teléfono</th>
+                                <th className="px-2.5 py-2 min-w-[115px]">Zona</th>
+                                <th className="px-2.5 py-2 min-w-[150px]">Dirección</th>
+                                <th className="px-2.5 py-2 w-24">Límite $</th>
+                                <th className="px-2.5 py-2 w-16">Días</th>
+                                <th className="px-2 py-2 w-8"></th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900">
+                              {itemsMasivoPagina.map((it) => (
+                                <tr
+                                  key={it._tempId}
+                                  className={
+                                    it.seleccionado
+                                      ? 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                                      : 'opacity-45'
+                                  }
+                                >
+                                  <td className="px-2.5 py-2">
+                                    <input
+                                      type="checkbox"
+                                      checked={it.seleccionado}
+                                      onChange={(e) =>
+                                        actualizarItemMasivo(
+                                          it._tempId,
+                                          'seleccionado',
+                                          e.target.checked
+                                        )
+                                      }
+                                      className="accent-indigo-600 cursor-pointer"
+                                    />
+                                  </td>
+                                  <td className="px-1.5 py-2">
+                                    <input
+                                      type="text"
+                                      value={it.codigo_interno}
+                                      onChange={(e) =>
+                                        actualizarItemMasivo(
+                                          it._tempId,
+                                          'codigo_interno',
+                                          e.target.value.toUpperCase()
+                                        )
+                                      }
+                                      className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-mono text-[11px]"
+                                    />
+                                  </td>
+                                  <td className="px-1.5 py-2">
+                                    <input
+                                      type="text"
+                                      value={it.razon_social}
+                                      onChange={(e) =>
+                                        actualizarItemMasivo(
+                                          it._tempId,
+                                          'razon_social',
+                                          e.target.value
+                                        )
+                                      }
+                                      className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
+                                    />
+                                  </td>
+                                  <td className="px-1.5 py-2">
+                                    <input
+                                      type="text"
+                                      value={it.rif}
+                                      onChange={(e) =>
+                                        actualizarItemMasivo(it._tempId, 'rif', e.target.value)
+                                      }
+                                      className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-mono text-[11px]"
+                                    />
+                                  </td>
+                                  <td className="px-1.5 py-2">
+                                    <input
+                                      type="text"
+                                      value={it.telefono}
+                                      onChange={(e) =>
+                                        actualizarItemMasivo(it._tempId, 'telefono', e.target.value)
+                                      }
+                                      className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
+                                    />
+                                  </td>
+                                  <td className="px-1.5 py-2">
+                                    <input
+                                      type="text"
+                                      value={it.zona}
+                                      onChange={(e) =>
+                                        actualizarItemMasivo(it._tempId, 'zona', e.target.value)
+                                      }
+                                      className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
+                                    />
+                                  </td>
+                                  <td className="px-1.5 py-2">
+                                    <input
+                                      type="text"
+                                      value={it.direccion}
+                                      onChange={(e) =>
+                                        actualizarItemMasivo(
+                                          it._tempId,
+                                          'direccion',
+                                          e.target.value
+                                        )
+                                      }
+                                      className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
+                                    />
+                                  </td>
+                                  <td className="px-1.5 py-2">
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      step="0.01"
+                                      value={it.limite_credito}
+                                      onChange={(e) =>
+                                        actualizarItemMasivo(
+                                          it._tempId,
+                                          'limite_credito',
+                                          parseFloat(e.target.value) || 0
+                                        )
+                                      }
+                                      className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
+                                    />
+                                  </td>
+                                  <td className="px-1.5 py-2">
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      value={it.dias_credito_default}
+                                      onChange={(e) =>
+                                        actualizarItemMasivo(
+                                          it._tempId,
+                                          'dias_credito_default',
+                                          parseInt(e.target.value, 10) || 0
+                                        )
+                                      }
+                                      className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
+                                    />
+                                  </td>
+                                  <td className="px-1.5 py-2 text-right">
+                                    <button
+                                      type="button"
+                                      onClick={() => eliminarItemMasivo(it._tempId)}
+                                      className="p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 rounded cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+
+                        {totalPagsMasivo > 1 && (
+                          <div className="px-4 py-2 bg-slate-50 dark:bg-slate-800/70 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs">
+                            <span className="text-slate-500">
+                              Mostrando {(pagMasivoSegura - 1) * POR_PAGINA_IMP + 1} -{' '}
+                              {Math.min(pagMasivoSegura * POR_PAGINA_IMP, itemsMasivoFiltrados.length)}{' '}
+                              de {itemsMasivoFiltrados.length}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={pagMasivoSegura <= 1}
+                                onClick={() => setPaginaMasivo((p) => Math.max(1, p - 1))}
+                                className="p-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
+                              >
+                                <ChevronLeft className="w-4 h-4" />
+                              </button>
+                              <span className="font-bold px-2">
+                                {pagMasivoSegura} / {totalPagsMasivo}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={pagMasivoSegura >= totalPagsMasivo}
+                                onClick={() =>
+                                  setPaginaMasivo((p) => Math.min(totalPagsMasivo, p + 1))
+                                }
+                                className="p-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
+                              >
+                                <ChevronRight className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
+
+                  {importandoMasivo && (
+                    <div className="p-4 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900 space-y-2">
+                      <div className="flex justify-between text-xs font-semibold text-indigo-800 dark:text-indigo-200">
+                        <span>Guardando clientes en la base de datos...</span>
+                        <span>
+                          {progresoSubida.actual}/{progresoSubida.total} ({pctSubida}%)
+                        </span>
+                      </div>
+                      <div className="w-full bg-indigo-200 dark:bg-indigo-900 h-2 rounded-full overflow-hidden">
+                        <div
+                          className="bg-indigo-600 h-2 transition-all duration-200"
+                          style={{ width: `${pctSubida}%` }}
+                        />
+                      </div>
+                    </div>
                   )}
                 </div>
+              )}
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-950/50">
+              <span className="text-xs text-slate-500">
+                Listos para importar:{' '}
+                <strong className="text-slate-800 dark:text-white">
+                  {seleccionadosMasivo.length}
+                </strong>{' '}
+                cliente(s)
+              </span>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={importandoMasivo}
+                  onClick={() => {
+                    cancelAnalisisRef.current = true;
+                    setModalMasivo(false);
+                  }}
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    seleccionadosMasivo.length === 0 || importandoMasivo || progresoAnalisis.activo
+                  }
+                  onClick={confirmarImportacionMasiva}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 rounded-xl shadow-sm cursor-pointer"
+                >
+                  {importandoMasivo ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" /> Importando...
+                    </>
+                  ) : (
+                    <>
+                      <Check className="w-4 h-4" /> Importar {seleccionadosMasivo.length} Cliente(s)
+                    </>
+                  )}
+                </button>
               </div>
             </div>
           </div>
-        );
-      })()}
+        </div>
+      )}
     </div>
   );
 }

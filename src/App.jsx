@@ -21,6 +21,8 @@ import {
   Search,
   Menu,
   X,
+  Percent,
+  Landmark,
 } from 'lucide-react';
 import { supabase } from './lib/supabase';
 import Login from './components/Login';
@@ -36,6 +38,8 @@ import Clientes from './components/Clientes';
 import CuentasPorCobrar from './components/CuentasPorCobrar';
 import Rutas from './components/Rutas';
 import Proveedores from './components/Proveedores';
+import Comisiones from './components/Comisiones';
+import Bancos from './components/Bancos';
 
 const SELECT_VENTAS = `
   id, vendedor_id, cliente_id, tipo_documento, estado, numero_documento,
@@ -51,10 +55,91 @@ const SELECT_VENTAS = `
   )
 `;
 
+const PERMISOS_ADMIN = {
+  dashboard: true,
+  mis_ventas: false,
+  pos: true,
+  pedidos: true,
+  inventario: true,
+  clientes: true,
+  cobranzas: true,
+  comisiones: true,
+  bancos: true,
+  rutas: true,
+  proveedores: true,
+  usuarios: true,
+  configuracion: true,
+};
+
+const PERMISOS_VENDEDOR_DEFAULT = {
+  dashboard: false,
+  mis_ventas: true,
+  pos: true,
+  pedidos: true,
+  inventario: true,
+  clientes: false,
+  cobranzas: false,
+  comisiones: false,
+  bancos: false,
+  rutas: false,
+  proveedores: false,
+  usuarios: false,
+  configuracion: false,
+};
+
+const PERMISOS_COBRANZA_DEFAULT = {
+  dashboard: false,
+  mis_ventas: false,
+  pos: false,
+  pedidos: true,
+  inventario: false,
+  clientes: true,
+  cobranzas: true,
+  comisiones: true,
+  bancos: false,
+  rutas: false,
+  proveedores: false,
+  usuarios: false,
+  configuracion: false,
+};
+
+const ORDEN_VISTAS_INICIO = [
+  { vista: 'dashboard', permiso: 'dashboard' },
+  { vista: 'mis-ventas', permiso: 'mis_ventas' },
+  { vista: 'cobranzas', permiso: 'cobranzas' },
+  { vista: 'comisiones', permiso: 'comisiones' },
+  { vista: 'pos', permiso: 'pos' },
+  { vista: 'bancos', permiso: 'bancos' },
+  { vista: 'pedidos', permiso: 'pedidos' },
+  { vista: 'inventario', permiso: 'inventario' },
+  { vista: 'clientes', permiso: 'clientes' },
+  { vista: 'rutas', permiso: 'rutas' },
+  { vista: 'proveedores', permiso: 'proveedores' },
+  { vista: 'usuarios', permiso: 'usuarios' },
+  { vista: 'configuracion', permiso: 'configuracion' },
+];
+
+const permisoDeVista = (vistaId) => (vistaId === 'mis-ventas' ? 'mis_ventas' : vistaId);
+
+function resolverPermisosDeRol(rolSlug, rolesLista = []) {
+  if (rolSlug === 'admin') return PERMISOS_ADMIN;
+  const encontrado = (rolesLista || []).find((r) => r.slug === rolSlug);
+  if (encontrado && encontrado.permisos) return encontrado.permisos;
+  if (rolSlug === 'cobranza') return PERMISOS_COBRANZA_DEFAULT;
+  return PERMISOS_VENDEDOR_DEFAULT;
+}
+
+function vistaInicialPermitida(permisos, esAdmin) {
+  if (esAdmin) return 'dashboard';
+  const primera = ORDEN_VISTAS_INICIO.find((item) => Boolean(permisos?.[item.permiso]));
+  return primera ? primera.vista : 'mis-ventas';
+}
+
 export default function App() {
   const [tema, setTema] = useState(() => localStorage.getItem('fn_tema') || 'light');
   const [sesion, setSesion] = useState(null);
   const [perfil, setPerfil] = useState(null);
+  const [rolesSistema, setRolesSistema] = useState([]);
   const [errorPerfil, setErrorPerfil] = useState('');
   const [cargandoAuth, setCargandoAuth] = useState(true);
   const [vista, setVista] = useState('');
@@ -73,6 +158,8 @@ export default function App() {
       tasa_bcv: 1,
       tasa_binance: 1,
       descuento_binance_pct: 0,
+      comision_usd_pct: 10,
+      comision_bs_pct: 7,
     };
   });
 
@@ -92,6 +179,8 @@ export default function App() {
   const [proveedores, setProveedores] = useState([]);
   const [comprasProveedores, setComprasProveedores] = useState([]);
   const [pagosProveedores, setPagosProveedores] = useState([]);
+  const [cuentasBancarias, setCuentasBancarias] = useState([]);
+  const [movimientosBancarios, setMovimientosBancarios] = useState([]);
 
   useEffect(() => {
     const html = document.documentElement;
@@ -128,6 +217,7 @@ export default function App() {
       setSesion(session);
       if (!session) {
         setPerfil(null);
+        setRolesSistema([]);
         setErrorPerfil('');
         setVista('');
       }
@@ -136,15 +226,40 @@ export default function App() {
     return () => listener.subscription.unsubscribe();
   }, []);
 
+  const esAdmin = perfil?.rol === 'admin';
+
+  const permisos = useMemo(() => {
+    if (!perfil) return {};
+    return resolverPermisosDeRol(perfil.rol, rolesSistema);
+  }, [perfil, rolesSistema]);
+
+  const puede = useCallback(
+    (modulo) => {
+      if (!perfil) return false;
+      if (perfil.rol === 'admin') return modulo !== 'mis_ventas';
+      return Boolean(permisos?.[modulo]);
+    },
+    [perfil, permisos]
+  );
+
+  const nombreRolActual = useMemo(() => {
+    if (!perfil) return '';
+    const encontrado = rolesSistema.find((r) => r.slug === perfil.rol);
+    return encontrado?.nombre || perfil.rol;
+  }, [perfil, rolesSistema]);
+
   const cargarPerfil = useCallback(async () => {
     if (!sesion?.user) return;
     setErrorPerfil('');
 
-    const { data, error } = await supabase
-      .from('perfiles')
-      .select('*')
-      .eq('id', sesion.user.id)
-      .maybeSingle();
+    const [{ data, error }, { data: rolesData }] = await Promise.all([
+      supabase.from('perfiles').select('*').eq('id', sesion.user.id).maybeSingle(),
+      supabase
+        .from('roles_sistema')
+        .select('*')
+        .order('es_sistema', { ascending: false })
+        .order('nombre', { ascending: true }),
+    ]);
 
     if (error) {
       setErrorPerfil(`Error leyendo el perfil: ${error.message}`);
@@ -159,21 +274,18 @@ export default function App() {
       return;
     }
 
+    const listaRoles = rolesData || [];
+    setRolesSistema(listaRoles);
     setPerfil(data);
+
+    const admin = data.rol === 'admin';
+    const permsActuales = resolverPermisosDeRol(data.rol, listaRoles);
+
     setVista((actual) => {
-      if (!actual) return data.rol === 'admin' ? 'dashboard' : 'mis-ventas';
-      if (data.rol === 'admin') return actual === 'mis-ventas' ? 'dashboard' : actual;
-      return [
-        'dashboard',
-        'usuarios',
-        'configuracion',
-        'rutas',
-        'proveedores',
-        'clientes',
-        'cobranzas',
-      ].includes(actual)
-        ? 'mis-ventas'
-        : actual;
+      if (!actual) return vistaInicialPermitida(permsActuales, admin);
+      const key = permisoDeVista(actual);
+      if (admin) return actual === 'mis-ventas' ? 'dashboard' : actual;
+      return permsActuales?.[key] ? actual : vistaInicialPermitida(permsActuales, false);
     });
   }, [sesion]);
 
@@ -181,10 +293,32 @@ export default function App() {
     cargarPerfil();
   }, [cargarPerfil]);
 
+  // Si el admin modifica los permisos del rol en vivo, redirigir si la vista actual dejó de estar permitida
+  useEffect(() => {
+    if (!perfil || !vista) return;
+    const key = permisoDeVista(vista);
+    if (!puede(key)) {
+      setVista(vistaInicialPermitida(permisos, esAdmin));
+    }
+  }, [perfil, vista, puede, permisos, esAdmin]);
+
   const cargarDatos = useCallback(async () => {
     if (!perfil) return;
     const admin = perfil.rol === 'admin';
-    const colsClientes = admin
+    const perms = resolverPermisosDeRol(perfil.rol, rolesSistema);
+    const has = (m) => admin || Boolean(perms?.[m]);
+
+    const verTodasVentas =
+      has('dashboard') || has('cobranzas') || has('comisiones') || has('rutas') || has('bancos');
+    const verClientesFull = has('clientes') || has('cobranzas') || has('rutas');
+    const verPagosClientes = has('cobranzas') || has('comisiones') || has('bancos');
+    const verPerfiles =
+      has('usuarios') || has('dashboard') || has('comisiones') || has('cobranzas') || has('rutas');
+    const verRutas = has('rutas');
+    const verCompras = has('proveedores') || has('dashboard') || has('bancos');
+    const verBancos = has('bancos');
+
+    const colsClientes = verClientesFull
       ? '*'
       : 'id, codigo_interno, razon_social, zona, limite_credito, dias_credito_default';
 
@@ -192,10 +326,11 @@ export default function App() {
       .from('ventas')
       .select(SELECT_VENTAS)
       .order('fecha', { ascending: false });
-    if (!admin) ventasQuery.eq('vendedor_id', perfil.id);
+    if (!verTodasVentas) ventasQuery.eq('vendedor_id', perfil.id);
 
     const [
       { data: cfg },
+      { data: rolesData },
       { data: mtd },
       { data: mrc },
       { data: cats },
@@ -206,12 +341,21 @@ export default function App() {
       { data: credRes },
     ] = await Promise.all([
       supabase.from('configuracion_empresa').select('*').eq('id', 1).maybeSingle(),
+      supabase
+        .from('roles_sistema')
+        .select('*')
+        .order('es_sistema', { ascending: false })
+        .order('nombre', { ascending: true }),
       supabase.from('metodos_pago').select('*').order('orden', { ascending: true }),
       supabase.from('marcas').select('*').order('nombre', { ascending: true }),
       supabase.from('categorias').select('*').order('nombre', { ascending: true }),
       supabase.from('unidades_medida').select('*').order('nombre', { ascending: true }),
       supabase.from('productos').select('*').eq('activo', true).order('nombre', { ascending: true }),
-      supabase.from('clientes').select(colsClientes).eq('activo', true).order('razon_social', { ascending: true }),
+      supabase
+        .from('clientes')
+        .select(colsClientes)
+        .eq('activo', true)
+        .order('razon_social', { ascending: true }),
       ventasQuery,
       supabase.rpc('resumen_credito_clientes'),
     ]);
@@ -224,6 +368,7 @@ export default function App() {
         // ignorar error de storage
       }
     }
+    if (rolesData) setRolesSistema(rolesData);
     if (mtd) setMetodosPago(mtd);
     if (mrc) setMarcas(mrc);
     if (cats) setCategorias(cats);
@@ -233,97 +378,135 @@ export default function App() {
     if (vts) setVentas(vts);
     if (credRes) setEstadoCreditoClientes(credRes);
 
-    if (admin) {
-      const [
-        { data: pags },
-        { data: movs },
-        { data: users },
-        { data: rts },
-        { data: guias },
-        { data: provs },
-        { data: cmps },
-        { data: pagsProv },
-      ] = await Promise.all([
-        supabase
-          .from('pagos_clientes')
-          .select(`
-            id, venta_id, cliente_id, vendedor_id, monto, metodo_pago, referencia_pago, notas, comprobante_url, fecha,
-            ventas ( numero_documento ),
-            clientes ( codigo_interno, razon_social )
-          `)
-          .order('fecha', { ascending: false })
-          .limit(100),
-        supabase
-          .from('movimientos_inventario')
-          .select('id, tipo, cantidad, motivo, fecha, productos ( nombre ), perfiles ( nombre )')
-          .order('fecha', { ascending: false })
-          .limit(40),
-        supabase
-          .from('perfiles')
-          .select('*')
-          .order('rol', { ascending: true })
-          .order('nombre', { ascending: true }),
-        supabase
-          .from('rutas')
-          .select(`
-            id, nombre, zona, vendedor_id, chofer_responsable, fecha_programada, estado, notas, created_at,
-            perfiles ( nombre, codigo_interno ),
-            ruta_paradas (
-              id, orden, visitado, observacion, cliente_id, venta_id,
-              clientes ( id, codigo_interno, razon_social, zona, direccion, telefono, representante ),
-              ventas ( id, numero_documento, total, estado_pago )
-            )
-          `)
-          .order('fecha_programada', { ascending: false }),
-        supabase
-          .from('guias_despacho')
-          .select(`
-            id, numero_guia, ruta_id, chofer_responsable, vehiculo, zona,
-            fecha_emision, estado, cantidad_bultos, observaciones, created_at,
-            rutas ( nombre )
-          `)
-          .order('created_at', { ascending: false }),
-        supabase
-          .from('proveedores')
-          .select('*')
-          .eq('activo', true)
-          .order('nombre', { ascending: true }),
-        supabase
-          .from('compras_proveedores')
-          .select(`
-            id, proveedor_id, numero_factura, descripcion, forma_pago, descuento_general,
-            monto_total, monto_pagado, estado_pago, fecha_compra, fecha_vencimiento, created_at,
-            proveedores ( id, codigo_interno, nombre )
-          `)
-          .order('fecha_compra', { ascending: false }),
-        supabase
-          .from('pagos_proveedores')
-          .select(`
-            id, compra_id, proveedor_id, monto, metodo_pago, referencia, fecha_pago, notas,
-            proveedores ( nombre ),
-            compras_proveedores ( numero_factura, descripcion )
-          `)
-          .order('fecha_pago', { ascending: false })
-          .limit(100),
-      ]);
+    const [
+      { data: pags },
+      { data: movs },
+      { data: users },
+      { data: rts },
+      { data: guias },
+      { data: provs },
+      { data: cmps },
+      { data: pagsProv },
+      { data: ctasBanco },
+      { data: movsBanco },
+    ] = await Promise.all([
+      verPagosClientes
+        ? supabase
+            .from('pagos_clientes')
+            .select(`
+              id, venta_id, cliente_id, vendedor_id, monto, metodo_pago, referencia_pago, notas, comprobante_url, fecha,
+              ventas ( numero_documento ),
+              clientes ( codigo_interno, razon_social )
+            `)
+            .order('fecha', { ascending: false })
+            .limit(300)
+        : Promise.resolve({ data: null }),
+      admin
+        ? supabase
+            .from('movimientos_inventario')
+            .select('id, tipo, cantidad, motivo, fecha, productos ( nombre ), perfiles ( nombre )')
+            .order('fecha', { ascending: false })
+            .limit(40)
+        : Promise.resolve({ data: null }),
+      verPerfiles
+        ? supabase
+            .from('perfiles')
+            .select('*')
+            .order('rol', { ascending: true })
+            .order('nombre', { ascending: true })
+        : Promise.resolve({ data: null }),
+      verRutas
+        ? supabase
+            .from('rutas')
+            .select(`
+              id, nombre, zona, vendedor_id, chofer_responsable, fecha_programada, estado, notas, created_at,
+              perfiles ( nombre, codigo_interno ),
+              ruta_paradas (
+                id, orden, visitado, observacion, cliente_id, venta_id,
+                clientes ( id, codigo_interno, razon_social, zona, direccion, telefono, representante ),
+                ventas ( id, numero_documento, total, estado_pago )
+              )
+            `)
+            .order('fecha_programada', { ascending: false })
+        : Promise.resolve({ data: null }),
+      verRutas
+        ? supabase
+            .from('guias_despacho')
+            .select(`
+              id, numero_guia, ruta_id, chofer_responsable, vehiculo, zona,
+              fecha_emision, estado, cantidad_bultos, observaciones, created_at,
+              rutas ( nombre )
+            `)
+            .order('created_at', { ascending: false })
+        : Promise.resolve({ data: null }),
+      verCompras
+        ? supabase
+            .from('proveedores')
+            .select('*')
+            .eq('activo', true)
+            .order('nombre', { ascending: true })
+        : Promise.resolve({ data: null }),
+      verCompras
+        ? supabase
+            .from('compras_proveedores')
+            .select(`
+              id, proveedor_id, numero_factura, descripcion, forma_pago, descuento_general,
+              monto_total, monto_pagado, estado_pago, fecha_compra, fecha_vencimiento, created_at,
+              proveedores ( id, codigo_interno, nombre )
+            `)
+            .order('fecha_compra', { ascending: false })
+        : Promise.resolve({ data: null }),
+      verCompras
+        ? supabase
+            .from('pagos_proveedores')
+            .select(`
+              id, compra_id, proveedor_id, monto, metodo_pago, referencia, fecha_pago, notas,
+              proveedores ( nombre ),
+              compras_proveedores ( numero_factura, descripcion )
+            `)
+            .order('fecha_pago', { ascending: false })
+            .limit(100)
+        : Promise.resolve({ data: null }),
+      verBancos
+        ? supabase
+            .from('cuentas_bancarias')
+            .select('*')
+            .eq('activa', true)
+            .order('created_at', { ascending: true })
+        : Promise.resolve({ data: null }),
+      verBancos
+        ? supabase
+            .from('movimientos_bancarios')
+            .select(`
+              id, cuenta_id, tipo, categoria, concepto, referencia, monto, fecha,
+              conciliado, venta_id, compra_id, notas, registrado_por, created_at,
+              ventas ( numero_documento ),
+              compras_proveedores ( numero_factura )
+            `)
+            .order('fecha', { ascending: false })
+            .order('id', { ascending: false })
+            .limit(500)
+        : Promise.resolve({ data: null }),
+    ]);
 
-      if (pags) setPagosClientes(pags);
-      if (movs) setMovimientos(movs);
-      if (users) setUsuarios(users);
-      if (rts) setRutas(rts);
-      if (guias) setGuiasDespacho(guias);
-      if (provs) setProveedores(provs);
-      if (cmps) setComprasProveedores(cmps);
-      if (pagsProv) setPagosProveedores(pagsProv);
-    }
-  }, [perfil]);
+    if (pags) setPagosClientes(pags);
+    if (movs) setMovimientos(movs);
+    if (users) setUsuarios(users);
+    if (rts) setRutas(rts);
+    if (guias) setGuiasDespacho(guias);
+    if (provs) setProveedores(provs);
+    if (cmps) setComprasProveedores(cmps);
+    if (pagsProv) setPagosProveedores(pagsProv);
+    if (ctasBanco) setCuentasBancarias(ctasBanco);
+    if (movsBanco) setMovimientosBancarios(movsBanco);
+  }, [perfil, rolesSistema]);
 
   useEffect(() => {
     if (!perfil) return;
     cargarDatos();
 
     const canal = supabase
-      .channel('chispa-speed-realtime-pro')
+      .channel('chispa-speed-realtime-enterprise')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'productos' }, cargarDatos)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'marcas' }, cargarDatos)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'categorias' }, cargarDatos)
@@ -341,6 +524,12 @@ export default function App() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'proveedores' }, cargarDatos)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'compras_proveedores' }, cargarDatos)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'pagos_proveedores' }, cargarDatos)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'cuentas_bancarias' }, cargarDatos)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'movimientos_bancarios' }, cargarDatos)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'roles_sistema' }, () => {
+        cargarPerfil();
+        cargarDatos();
+      })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'perfiles' }, () => {
         cargarPerfil();
         cargarDatos();
@@ -352,7 +541,6 @@ export default function App() {
     };
   }, [perfil, cargarDatos, cargarPerfil]);
 
-  // Refrescar tasa y datos automáticamente al volver a la pestaña o recuperar conexión en teléfono
   useEffect(() => {
     if (!perfil) return;
     const alVolver = () => {
@@ -386,6 +574,9 @@ export default function App() {
     }).length;
   }, [ventas]);
 
+  // ===========================================================================
+  // SUBIDA DE ARCHIVOS Y FUNCIONES CRUD
+  // ===========================================================================
   const subirFotoProducto = async (archivo) => {
     if (!archivo) return { ok: true, url: '' };
     const ext = archivo.name.split('.').pop()?.toLowerCase() || 'jpg';
@@ -731,6 +922,56 @@ export default function App() {
     return { ok: true };
   };
 
+  // ===========================================================================
+  // BANCOS Y CONCILIACIÓN BANCARIA
+  // ===========================================================================
+  const crearCuentaBancaria = async (datos) => {
+    const { error } = await supabase.from('cuentas_bancarias').insert([datos]);
+    if (error) return { ok: false, error: error.message };
+    await cargarDatos();
+    return { ok: true };
+  };
+
+  const desactivarCuentaBancaria = async (id) => {
+    await supabase.from('cuentas_bancarias').update({ activa: false }).eq('id', id);
+    await cargarDatos();
+  };
+
+  const registrarMovimientoBancario = async (datos) => {
+    const { error } = await supabase.from('movimientos_bancarios').insert([
+      {
+        ...datos,
+        registrado_por: perfil?.id || null,
+      },
+    ]);
+    if (error) return { ok: false, error: error.message };
+    await cargarDatos();
+    return { ok: true };
+  };
+
+  const toggleConciliadoMovimiento = async (id, conciliado) => {
+    await supabase.from('movimientos_bancarios').update({ conciliado }).eq('id', id);
+    await cargarDatos();
+  };
+
+  const conciliarLoteMovimientos = async (ids, conciliado = true) => {
+    const { error } = await supabase
+      .from('movimientos_bancarios')
+      .update({ conciliado })
+      .in('id', ids);
+    if (error) return { ok: false, error: error.message };
+    await cargarDatos();
+    return { ok: true };
+  };
+
+  const eliminarMovimientoBancario = async (id) => {
+    await supabase.from('movimientos_bancarios').delete().eq('id', id);
+    await cargarDatos();
+  };
+
+  // ===========================================================================
+  // CONFIGURACIÓN, INVENTARIO, USUARIOS Y ROLES PERSONALIZADOS
+  // ===========================================================================
   const guardarConfig = async (campos) => {
     const { error } = await supabase
       .from('configuracion_empresa')
@@ -997,13 +1238,70 @@ export default function App() {
   };
 
   const crearUsuario = async ({ codigo_interno, usuario, nombre, password, rol }) => {
+    const rolBaseRpc = rol === 'admin' || rol === 'vendedor' ? rol : 'vendedor';
     const { error } = await supabase.rpc('crear_usuario_sistema', {
       p_usuario: usuario,
       p_nombre: nombre,
       p_password: password,
-      p_rol: rol,
+      p_rol: rolBaseRpc,
       p_codigo_interno: codigo_interno || '',
     });
+    if (error) return { ok: false, error: error.message };
+
+    if (rol !== rolBaseRpc) {
+      const { error: errRol } = await supabase.rpc('asignar_rol_usuario', {
+        p_usuario: usuario,
+        p_rol: rol,
+      });
+      if (errRol) return { ok: false, error: errRol.message };
+    }
+
+    await cargarDatos();
+    return { ok: true };
+  };
+
+  const cambiarRolUsuario = async (userId, nuevoRol) => {
+    const { error } = await supabase.rpc('cambiar_rol_usuario', {
+      p_user_id: userId,
+      p_rol: nuevoRol,
+    });
+    if (error) return { ok: false, error: error.message };
+    await cargarDatos();
+    return { ok: true };
+  };
+
+  const crearRol = async ({ slug, nombre, descripcion, permisos: permsRol }) => {
+    const { error } = await supabase.from('roles_sistema').insert([
+      {
+        slug,
+        nombre,
+        descripcion,
+        permisos: permsRol,
+        es_sistema: false,
+      },
+    ]);
+    if (error) return { ok: false, error: error.message };
+    await cargarDatos();
+    return { ok: true };
+  };
+
+  const actualizarRol = async (id, { nombre, descripcion, permisos: permsRol }) => {
+    const { error } = await supabase
+      .from('roles_sistema')
+      .update({
+        nombre,
+        descripcion,
+        permisos: permsRol,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', id);
+    if (error) return { ok: false, error: error.message };
+    await cargarDatos();
+    return { ok: true };
+  };
+
+  const eliminarRol = async (id) => {
+    const { error } = await supabase.from('roles_sistema').delete().eq('id', id);
     if (error) return { ok: false, error: error.message };
     await cargarDatos();
     return { ok: true };
@@ -1087,14 +1385,22 @@ export default function App() {
     );
   }
 
-  const esAdmin = perfil.rol === 'admin';
-
   const navBtn = (id) =>
     `w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition cursor-pointer ${
       vista === id
         ? 'bg-gradient-to-r from-indigo-600 to-indigo-500 text-white shadow-md shadow-indigo-600/25'
         : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
     }`;
+
+  const tieneAlgunModuloAdmin =
+    puede('clientes') ||
+    puede('cobranzas') ||
+    puede('comisiones') ||
+    puede('bancos') ||
+    puede('rutas') ||
+    puede('proveedores') ||
+    puede('usuarios') ||
+    puede('configuracion');
 
   const contenidoSidebar = (
     <>
@@ -1130,19 +1436,21 @@ export default function App() {
             </p>
           </div>
           <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 uppercase font-extrabold shrink-0">
-            {perfil.rol}
+            {nombreRolActual}
           </span>
         </div>
       </div>
 
       <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-        {esAdmin ? (
+        {puede('dashboard') && (
           <button onClick={() => irAVista('dashboard')} className={navBtn('dashboard')}>
             <span className="flex items-center gap-3">
               <LayoutDashboard className="w-4 h-4" /> Panel y Reportes
             </span>
           </button>
-        ) : (
+        )}
+
+        {!esAdmin && puede('mis_ventas') && (
           <button onClick={() => irAVista('mis-ventas')} className={navBtn('mis-ventas')}>
             <span className="flex items-center gap-3">
               <BarChart3 className="w-4 h-4" /> Vendido y Cobrado
@@ -1150,78 +1458,110 @@ export default function App() {
           </button>
         )}
 
-        <button onClick={() => irAVista('pos')} className={navBtn('pos')}>
-          <span className="flex items-center gap-3">
-            <ShoppingCart className="w-4 h-4" /> Ventas / Presupuestos
-          </span>
-        </button>
-
-        <button onClick={() => irAVista('pedidos')} className={navBtn('pedidos')}>
-          <span className="flex items-center gap-3">
-            <ClipboardList className="w-4 h-4" /> Cola y Documentos
-          </span>
-          {pedidosEnColaCount > 0 && (
-            <span className="px-2 py-0.5 text-[10px] font-extrabold bg-amber-500 text-slate-950 rounded-full">
-              {pedidosEnColaCount}
+        {puede('pos') && (
+          <button onClick={() => irAVista('pos')} className={navBtn('pos')}>
+            <span className="flex items-center gap-3">
+              <ShoppingCart className="w-4 h-4" /> Ventas / Presupuestos
             </span>
-          )}
-        </button>
+          </button>
+        )}
 
-        <button onClick={() => irAVista('inventario')} className={navBtn('inventario')}>
-          <span className="flex items-center gap-3">
-            <Package className="w-4 h-4" />
-            {esAdmin ? 'Inventario y Catálogo' : 'Catálogo e Inventario'}
-          </span>
-        </button>
-
-        {esAdmin && (
-          <>
-            <div className="pt-3 pb-1 px-3 text-[10px] font-bold uppercase tracking-widest text-slate-500">
-              Administración
-            </div>
-
-            <button onClick={() => irAVista('clientes')} className={navBtn('clientes')}>
-              <span className="flex items-center gap-3">
-                <Building2 className="w-4 h-4" /> Clientes
+        {puede('pedidos') && (
+          <button onClick={() => irAVista('pedidos')} className={navBtn('pedidos')}>
+            <span className="flex items-center gap-3">
+              <ClipboardList className="w-4 h-4" /> Cola y Documentos
+            </span>
+            {pedidosEnColaCount > 0 && (
+              <span className="px-2 py-0.5 text-[10px] font-extrabold bg-amber-500 text-slate-950 rounded-full">
+                {pedidosEnColaCount}
               </span>
-              <span className="text-[11px] opacity-70">{clientes.length}</span>
-            </button>
+            )}
+          </button>
+        )}
 
-            <button onClick={() => irAVista('cobranzas')} className={navBtn('cobranzas')}>
-              <span className="flex items-center gap-3">
-                <Wallet className="w-4 h-4" /> Cuentas por Cobrar
-              </span>
-              {cuentasVencidasCount > 0 && (
-                <span className="px-2 py-0.5 text-[10px] font-extrabold bg-red-500 text-white rounded-full">
-                  {cuentasVencidasCount}
-                </span>
-              )}
-            </button>
+        {puede('inventario') && (
+          <button onClick={() => irAVista('inventario')} className={navBtn('inventario')}>
+            <span className="flex items-center gap-3">
+              <Package className="w-4 h-4" />
+              {esAdmin ? 'Inventario y Catálogo' : 'Catálogo e Inventario'}
+            </span>
+          </button>
+        )}
 
-            <button onClick={() => irAVista('rutas')} className={navBtn('rutas')}>
-              <span className="flex items-center gap-3">
-                 Rutas y Guías
-              </span>
-            </button>
+        {tieneAlgunModuloAdmin && (
+          <div className="pt-3 pb-1 px-3 text-[10px] font-bold uppercase tracking-widest text-slate-500">
+            Gestión y Finanzas
+          </div>
+        )}
 
-            <button onClick={() => irAVista('proveedores')} className={navBtn('proveedores')}>
-              <span className="flex items-center gap-3">
-                <Truck className="w-4 h-4" /> Compras y Proveedores
-              </span>
-            </button>
+        {puede('clientes') && (
+          <button onClick={() => irAVista('clientes')} className={navBtn('clientes')}>
+            <span className="flex items-center gap-3">
+              <Building2 className="w-4 h-4" /> Clientes
+            </span>
+            <span className="text-[11px] opacity-70">{clientes.length}</span>
+          </button>
+        )}
 
-            <button onClick={() => irAVista('usuarios')} className={navBtn('usuarios')}>
-              <span className="flex items-center gap-3">
-                <Users className="w-4 h-4" /> Vendedores y Claves
+        {puede('cobranzas') && (
+          <button onClick={() => irAVista('cobranzas')} className={navBtn('cobranzas')}>
+            <span className="flex items-center gap-3">
+              <Wallet className="w-4 h-4" /> Cuentas por Cobrar
+            </span>
+            {cuentasVencidasCount > 0 && (
+              <span className="px-2 py-0.5 text-[10px] font-extrabold bg-red-500 text-white rounded-full">
+                {cuentasVencidasCount}
               </span>
-            </button>
+            )}
+          </button>
+        )}
 
-            <button onClick={() => irAVista('configuracion')} className={navBtn('configuracion')}>
-              <span className="flex items-center gap-3">
-                <Settings className="w-4 h-4" /> Tasas y Empresa
-              </span>
-            </button>
-          </>
+        {puede('comisiones') && (
+          <button onClick={() => irAVista('comisiones')} className={navBtn('comisiones')}>
+            <span className="flex items-center gap-3">
+              <Percent className="w-4 h-4" /> Comisiones
+            </span>
+          </button>
+        )}
+
+        {puede('bancos') && (
+          <button onClick={() => irAVista('bancos')} className={navBtn('bancos')}>
+            <span className="flex items-center gap-3">
+              <Landmark className="w-4 h-4" /> Bancos y Conciliación
+            </span>
+          </button>
+        )}
+
+        {puede('rutas') && (
+          <button onClick={() => irAVista('rutas')} className={navBtn('rutas')}>
+            <span className="flex items-center gap-3">
+               Rutas y Guías
+            </span>
+          </button>
+        )}
+
+        {puede('proveedores') && (
+          <button onClick={() => irAVista('proveedores')} className={navBtn('proveedores')}>
+            <span className="flex items-center gap-3">
+              <Truck className="w-4 h-4" /> Compras y Proveedores
+            </span>
+          </button>
+        )}
+
+        {puede('usuarios') && (
+          <button onClick={() => irAVista('usuarios')} className={navBtn('usuarios')}>
+            <span className="flex items-center gap-3">
+              <Users className="w-4 h-4" /> Perfiles y Roles
+            </span>
+          </button>
+        )}
+
+        {puede('configuracion') && (
+          <button onClick={() => irAVista('configuracion')} className={navBtn('configuracion')}>
+            <span className="flex items-center gap-3">
+              <Settings className="w-4 h-4" /> Tasas y Empresa
+            </span>
+          </button>
         )}
       </nav>
 
@@ -1289,7 +1629,9 @@ export default function App() {
             >
               <Search className="w-3.5 h-3.5 text-indigo-500" />
               <span className="hidden sm:inline">
-                {esAdmin ? 'Buscar repuesto, cliente o factura...' : 'Buscar repuesto o pedido...'}
+                {puede('clientes')
+                  ? 'Buscar repuesto, cliente o factura...'
+                  : 'Buscar repuesto o pedido...'}
               </span>
               <span className="sm:hidden">Buscar...</span>
               <kbd className="hidden lg:inline-block px-1.5 py-0.5 text-[10px] font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 rounded">
@@ -1317,46 +1659,69 @@ export default function App() {
             </div>
           </div>
 
+          {/* Botones Rápidos según permisos del rol */}
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              onClick={() => irAVista('pos')}
-              className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs cursor-pointer transition"
-            >
-              + Venta
-            </button>
-            <button
-              onClick={() => irAVista('pedidos')}
-              className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-800 dark:text-amber-300 text-xs font-bold cursor-pointer transition"
-            >
-              Cola ({pedidosEnColaCount})
-            </button>
-            {esAdmin && (
-              <>
-                <button
-                  onClick={() => irAVista('clientes')}
-                  className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer transition"
-                >
-                  + Cliente
-                </button>
-                <button
-                  onClick={() => irAVista('cobranzas')}
-                  className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-300 text-xs font-bold cursor-pointer transition"
-                >
-                  Cobranzas
-                </button>
-              </>
+            {puede('pos') && (
+              <button
+                onClick={() => irAVista('pos')}
+                className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs cursor-pointer transition"
+              >
+                + Venta
+              </button>
             )}
-            <button
-              onClick={() => irAVista('inventario')}
-              className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer transition"
-            >
-              Catálogo
-            </button>
+            {puede('pedidos') && (
+              <button
+                onClick={() => irAVista('pedidos')}
+                className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-800 dark:text-amber-300 text-xs font-bold cursor-pointer transition"
+              >
+                Cola ({pedidosEnColaCount})
+              </button>
+            )}
+            {puede('clientes') && (
+              <button
+                onClick={() => irAVista('clientes')}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer transition"
+              >
+                + Cliente
+              </button>
+            )}
+            {puede('cobranzas') && (
+              <button
+                onClick={() => irAVista('cobranzas')}
+                className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-300 text-xs font-bold cursor-pointer transition"
+              >
+                Cobranzas
+              </button>
+            )}
+            {puede('comisiones') && (
+              <button
+                onClick={() => irAVista('comisiones')}
+                className="px-3 py-1.5 rounded-xl bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-800 dark:text-indigo-300 text-xs font-bold cursor-pointer transition"
+              >
+                Comisiones
+              </button>
+            )}
+            {puede('bancos') && (
+              <button
+                onClick={() => irAVista('bancos')}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer transition"
+              >
+                Bancos
+              </button>
+            )}
+            {puede('inventario') && (
+              <button
+                onClick={() => irAVista('inventario')}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer transition"
+              >
+                Catálogo
+              </button>
+            )}
           </div>
         </header>
 
         <main className="flex-1 p-4 md:p-8 overflow-y-auto">
-          {vista === 'dashboard' && esAdmin && (
+          {vista === 'dashboard' && puede('dashboard') && (
             <Dashboard
               ventas={ventas}
               productos={productos}
@@ -1372,7 +1737,7 @@ export default function App() {
             />
           )}
 
-          {vista === 'mis-ventas' && !esAdmin && (
+          {vista === 'mis-ventas' && !esAdmin && puede('mis_ventas') && (
             <ResumenVendedor
               ventas={ventas}
               perfil={perfil}
@@ -1381,7 +1746,7 @@ export default function App() {
             />
           )}
 
-          {vista === 'pos' && (
+          {vista === 'pos' && puede('pos') && (
             <PuntoVenta
               esAdmin={esAdmin}
               productos={productos}
@@ -1396,7 +1761,7 @@ export default function App() {
             />
           )}
 
-          {vista === 'pedidos' && (
+          {vista === 'pedidos' && puede('pedidos') && (
             <PedidosPresupuestos
               esAdmin={esAdmin}
               ventas={ventas}
@@ -1409,7 +1774,7 @@ export default function App() {
             />
           )}
 
-          {vista === 'inventario' && (
+          {vista === 'inventario' && puede('inventario') && (
             <Inventario
               esAdmin={esAdmin}
               productos={productos}
@@ -1433,9 +1798,9 @@ export default function App() {
             />
           )}
 
-          {vista === 'clientes' && esAdmin && (
+          {vista === 'clientes' && puede('clientes') && (
             <Clientes
-              esAdmin={esAdmin}
+              esAdmin={esAdmin || puede('clientes')}
               clientes={clientes}
               ventas={ventas}
               onCrearCliente={crearCliente}
@@ -1446,9 +1811,9 @@ export default function App() {
             />
           )}
 
-          {vista === 'cobranzas' && esAdmin && (
+          {vista === 'cobranzas' && puede('cobranzas') && (
             <CuentasPorCobrar
-              esAdmin={esAdmin}
+              esAdmin={esAdmin || puede('cobranzas')}
               ventas={ventas}
               pagosClientes={pagosClientes}
               clientes={clientes}
@@ -1457,7 +1822,35 @@ export default function App() {
             />
           )}
 
-          {vista === 'rutas' && esAdmin && (
+          {vista === 'comisiones' && puede('comisiones') && (
+            <Comisiones
+              esAdmin={esAdmin}
+              ventas={ventas}
+              pagosClientes={pagosClientes}
+              usuarios={usuarios}
+              metodosPago={metodosPago}
+              config={config}
+              onGuardarConfig={guardarConfig}
+            />
+          )}
+
+          {vista === 'bancos' && puede('bancos') && (
+            <Bancos
+              cuentas={cuentasBancarias}
+              movimientos={movimientosBancarios}
+              ventas={ventas}
+              comprasProveedores={comprasProveedores}
+              config={config}
+              onCrearCuenta={crearCuentaBancaria}
+              onDesactivarCuenta={desactivarCuentaBancaria}
+              onRegistrarMovimiento={registrarMovimientoBancario}
+              onToggleConciliado={toggleConciliadoMovimiento}
+              onConciliarLote={conciliarLoteMovimientos}
+              onEliminarMovimiento={eliminarMovimientoBancario}
+            />
+          )}
+
+          {vista === 'rutas' && puede('rutas') && (
             <Rutas
               rutas={rutas}
               guiasDespacho={guiasDespacho}
@@ -1477,7 +1870,7 @@ export default function App() {
             />
           )}
 
-          {vista === 'proveedores' && esAdmin && (
+          {vista === 'proveedores' && puede('proveedores') && (
             <Proveedores
               proveedores={proveedores}
               comprasProveedores={comprasProveedores}
@@ -1492,18 +1885,23 @@ export default function App() {
             />
           )}
 
-          {vista === 'usuarios' && esAdmin && (
+          {vista === 'usuarios' && puede('usuarios') && (
             <Usuarios
               usuarios={usuarios}
+              roles={rolesSistema}
               perfilActual={perfil}
               onCrearUsuario={crearUsuario}
               onCambiarClave={cambiarClaveUsuario}
               onToggleActivo={toggleUsuarioActivo}
               onActualizarCodigoVendedor={actualizarCodigoVendedor}
+              onCambiarRolUsuario={cambiarRolUsuario}
+              onCrearRol={crearRol}
+              onActualizarRol={actualizarRol}
+              onEliminarRol={eliminarRol}
             />
           )}
 
-          {vista === 'configuracion' && esAdmin && (
+          {vista === 'configuracion' && puede('configuracion') && (
             <Configuracion
               config={config}
               metodosPago={metodosPago}
@@ -1520,6 +1918,7 @@ export default function App() {
         abierto={buscadorAbierto}
         onCerrar={() => setBuscadorAbierto(false)}
         esAdmin={esAdmin}
+        permisos={permisos}
         productos={productos}
         clientes={clientes}
         ventas={ventas}

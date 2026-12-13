@@ -2,12 +2,14 @@ import { useState, useEffect, useMemo } from 'react';
 import {
   Search, X, Package, Building2, FileText, ArrowRight, Car, Image as ImageIcon,
   LayoutDashboard, ShoppingCart, ClipboardList, Wallet, Map, Truck, Users, Settings,
+  Percent, Landmark, BarChart3,
 } from 'lucide-react';
 
 export default function BuscadorGlobal({
   abierto,
   onCerrar,
   esAdmin,
+  permisos = {},
   productos = [],
   clientes = [],
   ventas = [],
@@ -27,48 +29,75 @@ export default function BuscadorGlobal({
     return () => window.removeEventListener('keydown', handleKey);
   }, [abierto, onCerrar]);
 
+  const puede = (mod) => esAdmin || Boolean(permisos?.[mod]);
+
   const accesosRapidos = useMemo(() => {
-    const base = [
-      {
-        id: esAdmin ? 'dashboard' : 'mis-ventas',
-        label: esAdmin ? 'Panel Ejecutivo y Gráficas' : 'Mi Resumen: Vendido y Cobrado',
-        icon: LayoutDashboard,
-      },
-      { id: 'pos', label: 'Venta Rápida / Cliente Habitual', icon: ShoppingCart },
-      { id: 'pedidos', label: 'Cola de Pedidos y Documentos', icon: ClipboardList },
-      { id: 'inventario', label: 'Inventario y Catálogo', icon: Package },
-    ];
-    if (esAdmin) {
-      base.push(
-        { id: 'clientes', label: 'Directorio de Clientes y RIF', icon: Building2 },
-        { id: 'cobranzas', label: 'Cuentas por Cobrar (Debe / Haber)', icon: Wallet },
-        { id: 'rutas', label: 'Control de Rutas y Despachos', icon: Map },
-        { id: 'proveedores', label: 'Proveedores y Cuentas por Pagar', icon: Truck },
-        { id: 'usuarios', label: 'Vendedores y Códigos Internos', icon: Users },
-        { id: 'configuracion', label: 'Tasas BCV / Binance y Métodos de Pago', icon: Settings }
-      );
+    const lista = [];
+    if (puede('dashboard')) {
+      lista.push({ id: 'dashboard', label: 'Panel Ejecutivo y Reportes', icon: LayoutDashboard });
     }
-    return base;
-  }, [esAdmin]);
+    if (!esAdmin && puede('mis_ventas')) {
+      lista.push({ id: 'mis-ventas', label: 'Mi Resumen: Vendido y Cobrado', icon: BarChart3 });
+    }
+    if (puede('pos')) {
+      lista.push({ id: 'pos', label: 'Venta Rápida / Cliente Habitual', icon: ShoppingCart });
+    }
+    if (puede('pedidos')) {
+      lista.push({ id: 'pedidos', label: 'Cola de Pedidos y Documentos', icon: ClipboardList });
+    }
+    if (puede('inventario')) {
+      lista.push({ id: 'inventario', label: 'Inventario y Catálogo', icon: Package });
+    }
+    if (puede('clientes')) {
+      lista.push({ id: 'clientes', label: 'Directorio de Clientes y RIF', icon: Building2 });
+    }
+    if (puede('cobranzas')) {
+      lista.push({ id: 'cobranzas', label: 'Cuentas por Cobrar (Debe / Haber)', icon: Wallet });
+    }
+    if (puede('comisiones')) {
+      lista.push({ id: 'comisiones', label: 'Comisiones de Vendedores (USD / Bs)', icon: Percent });
+    }
+    if (puede('bancos')) {
+      lista.push({ id: 'bancos', label: 'Bancos y Conciliación Bancaria', icon: Landmark });
+    }
+    if (puede('rutas')) {
+      lista.push({ id: 'rutas', label: 'Control de Rutas e Historial de Guías', icon: Map });
+    }
+    if (puede('proveedores')) {
+      lista.push({ id: 'proveedores', label: 'Compras y Proveedores', icon: Truck });
+    }
+    if (puede('usuarios')) {
+      lista.push({ id: 'usuarios', label: 'Perfiles, Claves y Roles', icon: Users });
+    }
+    if (puede('configuracion')) {
+      lista.push({ id: 'configuracion', label: 'Tasas BCV / Binance y Empresa', icon: Settings });
+    }
+    return lista;
+  }, [esAdmin, permisos]);
 
   const q = query.trim().toLowerCase();
 
+  const puedeVerProductos = puede('inventario') || puede('pos');
+  const puedeVerClientes = puede('clientes') || puede('cobranzas');
+  const puedeVerDocs =
+    puede('pedidos') || puede('cobranzas') || puede('dashboard') || puede('mis_ventas');
+
   const resultadosProductos = useMemo(() => {
-    if (!q) return [];
+    if (!q || !puedeVerProductos) return [];
     return productos
       .filter(
         (p) =>
-          p.nombre.toLowerCase().includes(q) ||
+          (p.nombre || '').toLowerCase().includes(q) ||
           (p.codigo_interno || '').toLowerCase().includes(q) ||
           (p.referencia || '').toLowerCase().includes(q) ||
           (p.marca || '').toLowerCase().includes(q) ||
           (p.vehiculos_compatibles || '').toLowerCase().includes(q)
       )
       .slice(0, 6);
-  }, [productos, q]);
+  }, [productos, q, puedeVerProductos]);
 
   const resultadosClientes = useMemo(() => {
-    if (!q || !esAdmin) return [];
+    if (!q || !puedeVerClientes) return [];
     return clientes
       .filter(
         (c) =>
@@ -78,10 +107,10 @@ export default function BuscadorGlobal({
           (c.zona || '').toLowerCase().includes(q)
       )
       .slice(0, 5);
-  }, [clientes, q, esAdmin]);
+  }, [clientes, q, puedeVerClientes]);
 
   const resultadosDocs = useMemo(() => {
-    if (!q) return [];
+    if (!q || !puedeVerDocs) return [];
     return ventas
       .filter(
         (v) =>
@@ -89,7 +118,7 @@ export default function BuscadorGlobal({
           (v.clientes?.razon_social || '').toLowerCase().includes(q)
       )
       .slice(0, 5);
-  }, [ventas, q]);
+  }, [ventas, q, puedeVerDocs]);
 
   const accesosFiltrados = useMemo(() => {
     if (!q) return accesosRapidos;
@@ -127,9 +156,9 @@ export default function BuscadorGlobal({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
-              esAdmin
-                ? 'Busca repuestos, vehículos, clientes, facturas o módulos...'
-                : 'Busca repuestos, vehículos, tus pedidos o módulos...'
+              puedeVerClientes
+                ? 'Busca repuestos, clientes, facturas o módulos...'
+                : 'Busca repuestos, tus pedidos o módulos...'
             }
             className="flex-1 bg-transparent text-sm text-slate-800 dark:text-white placeholder:text-slate-400 focus:outline-none"
           />
@@ -159,7 +188,7 @@ export default function BuscadorGlobal({
                   <button
                     key={p.id}
                     type="button"
-                    onClick={() => ir('inventario')}
+                    onClick={() => ir(puede('inventario') ? 'inventario' : 'pos')}
                     className="w-full flex items-center justify-between gap-3 px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-left transition cursor-pointer"
                   >
                     <div className="flex items-center gap-3 min-w-0">
@@ -184,7 +213,9 @@ export default function BuscadorGlobal({
                           {p.nombre}
                         </p>
                         <p className="text-xs text-slate-500 truncate flex items-center gap-1.5">
-                          <span>{[p.marca, p.referencia].filter(Boolean).join(' · ') || p.categoria}</span>
+                          <span>
+                            {[p.marca, p.referencia].filter(Boolean).join(' · ') || p.categoria}
+                          </span>
                           {p.vehiculos_compatibles && (
                             <span className="inline-flex items-center gap-0.5 text-indigo-600 dark:text-indigo-400 truncate">
                               <Car className="w-3 h-3 shrink-0" /> {p.vehiculos_compatibles}
@@ -211,7 +242,7 @@ export default function BuscadorGlobal({
             </div>
           )}
 
-          {esAdmin && resultadosClientes.length > 0 && (
+          {resultadosClientes.length > 0 && (
             <div>
               <p className="px-2.5 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
                 Clientes
@@ -221,7 +252,7 @@ export default function BuscadorGlobal({
                   <button
                     key={c.id}
                     type="button"
-                    onClick={() => ir('clientes')}
+                    onClick={() => ir(puede('clientes') ? 'clientes' : 'cobranzas')}
                     className="w-full flex items-center justify-between gap-3 px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-left transition cursor-pointer"
                   >
                     <div className="flex items-center gap-3 min-w-0">
@@ -257,7 +288,7 @@ export default function BuscadorGlobal({
                   <button
                     key={v.id}
                     type="button"
-                    onClick={() => ir('pedidos')}
+                    onClick={() => ir(puede('pedidos') ? 'pedidos' : 'cobranzas')}
                     className="w-full flex items-center justify-between gap-3 px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-left transition cursor-pointer"
                   >
                     <div className="flex items-center gap-3 min-w-0">
@@ -311,7 +342,7 @@ export default function BuscadorGlobal({
         </div>
 
         <div className="px-4 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 flex items-center justify-between text-[11px] text-slate-400">
-          <span>Búsqueda instantánea en La Chispa Speed 7</span>
+          <span>Búsqueda instantánea del sistema</span>
           <span>ESC para cerrar</span>
         </div>
       </div>

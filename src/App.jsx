@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   LayoutDashboard,
   ShoppingCart,
@@ -135,6 +135,37 @@ function vistaInicialPermitida(permisos, esAdmin) {
   return primera ? primera.vista : 'mis-ventas';
 }
 
+// Lee todos los registros de una tabla superando el límite de 1.000 filas de Supabase
+async function cargarTablaPaginada(tabla, selectCols, filtros = {}, orden = 'id') {
+  const TAMANO_PAG = 1000;
+  let desde = 0;
+  let acumulado = [];
+
+  while (true) {
+    let q = supabase
+      .from(tabla)
+      .select(selectCols)
+      .order(orden, { ascending: true })
+      .order('id', { ascending: true })
+      .range(desde, desde + TAMANO_PAG - 1);
+
+    Object.entries(filtros).forEach(([col, val]) => {
+      q = q.eq(col, val);
+    });
+
+    const { data, error } = await q;
+    if (error) return { data: acumulado.length > 0 ? acumulado : null, error };
+    if (!data || data.length === 0) break;
+
+    acumulado = acumulado.concat(data);
+    if (data.length < TAMANO_PAG) break;
+    desde += TAMANO_PAG;
+    if (desde >= 30000) break;
+  }
+
+  return { data: acumulado, error: null };
+}
+
 export default function App() {
   const [tema, setTema] = useState(() => localStorage.getItem('fn_tema') || 'light');
   const [sesion, setSesion] = useState(null);
@@ -145,6 +176,9 @@ export default function App() {
   const [vista, setVista] = useState('');
   const [menuMovilAbierto, setMenuMovilAbierto] = useState(false);
   const [buscadorAbierto, setBuscadorAbierto] = useState(false);
+
+  const pausarRealtimeRef = useRef(false);
+  const realtimeTimerRef = useRef(null);
 
   const [config, setConfig] = useState(() => {
     try {
@@ -293,7 +327,6 @@ export default function App() {
     cargarPerfil();
   }, [cargarPerfil]);
 
-  // Si el admin modifica los permisos del rol en vivo, redirigir si la vista actual dejó de estar permitida
   useEffect(() => {
     if (!perfil || !vista) return;
     const key = permisoDeVista(vista);
@@ -350,12 +383,8 @@ export default function App() {
       supabase.from('marcas').select('*').order('nombre', { ascending: true }),
       supabase.from('categorias').select('*').order('nombre', { ascending: true }),
       supabase.from('unidades_medida').select('*').order('nombre', { ascending: true }),
-      supabase.from('productos').select('*').eq('activo', true).order('nombre', { ascending: true }),
-      supabase
-        .from('clientes')
-        .select(colsClientes)
-        .eq('activo', true)
-        .order('razon_social', { ascending: true }),
+      cargarTablaPaginada('productos', '*', { activo: true }, 'nombre'),
+      cargarTablaPaginada('clientes', colsClientes, { activo: true }, 'razon_social'),
       ventasQuery,
       supabase.rpc('resumen_credito_clientes'),
     ]);
@@ -501,59 +530,73 @@ export default function App() {
     if (movsBanco) setMovimientosBancarios(movsBanco);
   }, [perfil, rolesSistema]);
 
+  const programarRecargaRealtime = useCallback(
+    (incluirPerfil = false) => {
+      if (pausarRealtimeRef.current) return;
+      if (realtimeTimerRef.current) clearTimeout(realtimeTimerRef.current);
+      realtimeTimerRef.current = setTimeout(() => {
+        if (pausarRealtimeRef.current) return;
+        if (incluirPerfil) cargarPerfil();
+        cargarDatos();
+      }, 900);
+    },
+    [cargarDatos, cargarPerfil]
+  );
+
   useEffect(() => {
     if (!perfil) return;
     cargarDatos();
 
+    const onCambio = () => programarRecargaRealtime(false);
+    const onCambioPerfil = () => programarRecargaRealtime(true);
+
     const canal = supabase
       .channel('chispa-speed-realtime-enterprise')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'productos' }, cargarDatos)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'marcas' }, cargarDatos)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'categorias' }, cargarDatos)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'unidades_medida' }, cargarDatos)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'clientes' }, cargarDatos)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'pagos_clientes' }, cargarDatos)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'configuracion_empresa' }, cargarDatos)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'metodos_pago' }, cargarDatos)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'ventas' }, cargarDatos)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'detalle_ventas' }, cargarDatos)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'movimientos_inventario' }, cargarDatos)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'rutas' }, cargarDatos)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'ruta_paradas' }, cargarDatos)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'guias_despacho' }, cargarDatos)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'proveedores' }, cargarDatos)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'compras_proveedores' }, cargarDatos)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'pagos_proveedores' }, cargarDatos)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'cuentas_bancarias' }, cargarDatos)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'movimientos_bancarios' }, cargarDatos)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'roles_sistema' }, () => {
-        cargarPerfil();
-        cargarDatos();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'perfiles' }, () => {
-        cargarPerfil();
-        cargarDatos();
-      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'productos' }, onCambio)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'marcas' }, onCambio)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'categorias' }, onCambio)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'unidades_medida' }, onCambio)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'clientes' }, onCambio)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'pagos_clientes' }, onCambio)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'configuracion_empresa' }, onCambio)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'metodos_pago' }, onCambio)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'ventas' }, onCambio)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'detalle_ventas' }, onCambio)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'movimientos_inventario' }, onCambio)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'rutas' }, onCambio)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'ruta_paradas' }, onCambio)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'guias_despacho' }, onCambio)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'proveedores' }, onCambio)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'compras_proveedores' }, onCambio)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'pagos_proveedores' }, onCambio)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'cuentas_bancarias' }, onCambio)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'movimientos_bancarios' }, onCambio)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'roles_sistema' }, onCambioPerfil)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'perfiles' }, onCambioPerfil)
       .subscribe();
 
     return () => {
+      if (realtimeTimerRef.current) clearTimeout(realtimeTimerRef.current);
       supabase.removeChannel(canal);
     };
-  }, [perfil, cargarDatos, cargarPerfil]);
+  }, [perfil, cargarDatos, programarRecargaRealtime]);
 
   useEffect(() => {
     if (!perfil) return;
     const alVolver = () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && !pausarRealtimeRef.current) {
         cargarDatos();
       }
     };
-    window.addEventListener('focus', cargarDatos);
-    window.addEventListener('online', cargarDatos);
+    const alFoco = () => {
+      if (!pausarRealtimeRef.current) cargarDatos();
+    };
+    window.addEventListener('focus', alFoco);
+    window.addEventListener('online', alFoco);
     document.addEventListener('visibilitychange', alVolver);
     return () => {
-      window.removeEventListener('focus', cargarDatos);
-      window.removeEventListener('online', cargarDatos);
+      window.removeEventListener('focus', alFoco);
+      window.removeEventListener('online', alFoco);
       document.removeEventListener('visibilitychange', alVolver);
     };
   }, [perfil, cargarDatos]);
@@ -745,13 +788,103 @@ export default function App() {
     await cargarDatos();
   };
 
-  const importarClientesMasivo = async (lote) => {
-    const { error } = await supabase
-      .from('clientes')
-      .upsert(lote, { onConflict: 'codigo_interno' });
-    if (error) return { ok: false, error: error.message };
-    await cargarDatos();
-    return { ok: true };
+  // Carga masiva optimizada para 5.000+ clientes: pausa Realtime, sube por bloques con reintento y recarga al final
+  const importarClientesMasivo = async (loteCompleto, onProgreso) => {
+    const total = Array.isArray(loteCompleto) ? loteCompleto.length : 0;
+    if (total === 0) return { ok: true, importados: 0, fallidos: 0 };
+
+    pausarRealtimeRef.current = true;
+    if (realtimeTimerRef.current) clearTimeout(realtimeTimerRef.current);
+
+    const TAMANO_LOTE = 150;
+    let procesados = 0;
+    let importados = 0;
+    let fallidos = 0;
+    let ultimoError = '';
+
+    const intentarUpsert = async (bloque, intentos = 2) => {
+      for (let t = 0; t <= intentos; t++) {
+        const { error } = await supabase
+          .from('clientes')
+          .upsert(bloque, { onConflict: 'codigo_interno' });
+        if (!error) return { ok: true };
+        ultimoError = error.message || 'Error desconocido';
+        // Reintentar solo si no es error de validación/restricción
+        if (t < intentos && !/violates|constraint|invalid/i.test(ultimoError)) {
+          await new Promise((r) => setTimeout(r, 700 * (t + 1)));
+        } else {
+          return { ok: false, error: ultimoError };
+        }
+      }
+      return { ok: false, error: ultimoError };
+    };
+
+    try {
+      for (let i = 0; i < total; i += TAMANO_LOTE) {
+        const chunk = loteCompleto.slice(i, i + TAMANO_LOTE);
+        if (onProgreso) {
+          onProgreso({
+            actual: procesados,
+            total,
+            fallidos,
+            texto: `Subiendo lote ${Math.floor(i / TAMANO_LOTE) + 1} de ${Math.ceil(total / TAMANO_LOTE)} (${procesados}/${total})...`,
+          });
+        }
+
+        const res = await intentarUpsert(chunk, 2);
+        if (res.ok) {
+          importados += chunk.length;
+          procesados += chunk.length;
+        } else {
+          // Respaldo: dividir el bloque fallido en sub-lotes de 15 y luego fila a fila para no perder el resto
+          for (let j = 0; j < chunk.length; j += 15) {
+            const sub = chunk.slice(j, j + 15);
+            const resSub = await intentarUpsert(sub, 1);
+            if (resSub.ok) {
+              importados += sub.length;
+              procesados += sub.length;
+            } else {
+              for (const fila of sub) {
+                const resUno = await intentarUpsert([fila], 0);
+                if (resUno.ok) importados += 1;
+                else fallidos += 1;
+                procesados += 1;
+              }
+            }
+          }
+        }
+
+        if (onProgreso) {
+          onProgreso({
+            actual: procesados,
+            total,
+            fallidos,
+            texto: `Guardados ${importados} de ${total} cliente(s)...`,
+          });
+        }
+      }
+
+      if (onProgreso) {
+        onProgreso({
+          actual: total,
+          total,
+          fallidos,
+          texto: 'Sincronizando directorio completo de clientes...',
+        });
+      }
+
+      await cargarDatos();
+
+      if (importados === 0 && fallidos > 0) {
+        return { ok: false, error: ultimoError || 'No se pudo importar ningún cliente.' };
+      }
+
+      return { ok: true, importados, fallidos, ultimoError };
+    } catch (err) {
+      return { ok: false, error: err?.message || 'Error inesperado subiendo clientes.' };
+    } finally {
+      pausarRealtimeRef.current = false;
+    }
   };
 
   const registrarAbonoCliente = async ({
@@ -1101,6 +1234,9 @@ export default function App() {
   };
 
   const importarProductosMasivo = async (lote, onProgreso) => {
+    pausarRealtimeRef.current = true;
+    if (realtimeTimerRef.current) clearTimeout(realtimeTimerRef.current);
+
     try {
       const marcasUnicas = [...new Set(lote.map((i) => i.marca?.trim()).filter(Boolean))];
       const catsUnicas = [...new Set(lote.map((i) => i.categoria?.trim()).filter(Boolean))];
@@ -1173,8 +1309,8 @@ export default function App() {
         onProgreso(lote.length, lote.length, 'Guardando productos en la base de datos...');
       }
 
-      for (let i = 0; i < filasInsertar.length; i += 50) {
-        const chunk = filasInsertar.slice(i, i + 50);
+      for (let i = 0; i < filasInsertar.length; i += 100) {
+        const chunk = filasInsertar.slice(i, i + 100);
         const { error } = await supabase.from('productos').insert(chunk);
         if (error) return { ok: false, error: error.message };
       }
@@ -1186,6 +1322,8 @@ export default function App() {
       };
     } catch (err) {
       return { ok: false, error: err?.message || 'Error inesperado en la importación' };
+    } finally {
+      pausarRealtimeRef.current = false;
     }
   };
 
@@ -1659,7 +1797,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* Botones Rápidos según permisos del rol */}
           <div className="flex flex-wrap items-center gap-1.5">
             {puede('pos') && (
               <button

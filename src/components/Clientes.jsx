@@ -1,4 +1,5 @@
 import { useState, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import * as XLSX from 'xlsx';
 import {
   Building2, Plus, Search, Upload, FileSpreadsheet, FileText, Pencil, Trash2,
@@ -16,6 +17,7 @@ import {
   unirTelefonos,
 } from '../lib/clientesImporter';
 
+const POR_PAGINA_DIR = 50;
 const POR_PAGINA_IMP = 40;
 
 export default function Clientes({
@@ -31,6 +33,7 @@ export default function Clientes({
   const [busqueda, setBusqueda] = useState('');
   const [filtroZona, setFiltroZona] = useState('todas');
   const [filtroEstado, setFiltroEstado] = useState('todos');
+  const [paginaDir, setPaginaDir] = useState(1);
 
   const [mostrarForm, setMostrarForm] = useState(false);
   const [formCli, setFormCli] = useState({
@@ -68,7 +71,12 @@ export default function Clientes({
   const [creditoMasivo, setCreditoMasivo] = useState('');
   const [diasMasivo, setDiasMasivo] = useState('');
   const [importandoMasivo, setImportandoMasivo] = useState(false);
-  const [progresoSubida, setProgresoSubida] = useState({ actual: 0, total: 0 });
+  const [progresoSubida, setProgresoSubida] = useState({
+    actual: 0,
+    total: 0,
+    fallidos: 0,
+    texto: '',
+  });
   const [errorMasivo, setErrorMasivo] = useState('');
 
   const [guardando, setGuardando] = useState(false);
@@ -79,7 +87,7 @@ export default function Clientes({
 
   const mostrarAviso = (tipo, texto) => {
     setAviso({ tipo, texto });
-    setTimeout(() => setAviso({ tipo: '', texto: '' }), 5000);
+    setTimeout(() => setAviso({ tipo: '', texto: '' }), 6000);
   };
 
   const saldosPorCliente = useMemo(() => {
@@ -154,6 +162,13 @@ export default function Clientes({
       );
     });
   }, [clientesEnriquecidos, filtroZona, filtroEstado, busqueda]);
+
+  const totalPagsDir = Math.max(1, Math.ceil(clientesFiltrados.length / POR_PAGINA_DIR));
+  const pagDirSegura = Math.min(paginaDir, totalPagsDir);
+  const clientesPagina = useMemo(() => {
+    const ini = (pagDirSegura - 1) * POR_PAGINA_DIR;
+    return clientesFiltrados.slice(ini, ini + POR_PAGINA_DIR);
+  }, [clientesFiltrados, pagDirSegura]);
 
   const itemsMasivoFiltrados = useMemo(() => {
     const q = busquedaMasivo.trim().toLowerCase();
@@ -343,7 +358,7 @@ export default function Clientes({
     setCreditoMasivo('');
     setDiasMasivo('');
     setProgresoAnalisis({ activo: false, texto: '', actual: 0, total: 1 });
-    setProgresoSubida({ actual: 0, total: 0 });
+    setProgresoSubida({ actual: 0, total: 0, fallidos: 0, texto: '' });
     if (inputMasivoRef.current) inputMasivoRef.current.value = '';
   };
 
@@ -402,9 +417,7 @@ export default function Clientes({
 
   const aplicarFormatoCodigos = (soloNumericos) => {
     const pref = prefijoCodigoMasivo.trim().toUpperCase() || 'CL';
-    setItemsMasivo((prev) =>
-      formatearCodigosMasivo(prev, { prefijo: pref, soloNumericos })
-    );
+    setItemsMasivo((prev) => formatearCodigosMasivo(prev, { prefijo: pref, soloNumericos }));
   };
 
   const aplicarZonaMasiva = () => {
@@ -441,7 +454,8 @@ export default function Clientes({
 
     const vistos = new Set();
     const loteLimpio = seleccionadosMasivo.map((it, idx) => {
-      let cod = normalizarCodigoCliente(it.codigo_interno) || `CL-${String(idx + 1).padStart(4, '0')}`;
+      let cod =
+        normalizarCodigoCliente(it.codigo_interno) || `CL-${String(idx + 1).padStart(4, '0')}`;
       if (vistos.has(cod)) {
         let s = 2;
         while (vistos.has(`${cod}-${s}`)) s += 1;
@@ -464,26 +478,36 @@ export default function Clientes({
       };
     });
 
-    setProgresoSubida({ actual: 0, total: loteLimpio.length });
+    setProgresoSubida({
+      actual: 0,
+      total: loteLimpio.length,
+      fallidos: 0,
+      texto: `Iniciando subida de ${loteLimpio.length} cliente(s)...`,
+    });
 
-    for (let i = 0; i < loteLimpio.length; i += 80) {
-      const chunk = loteLimpio.slice(i, i + 80);
-      const res = await onImportarClientesMasivo(chunk);
-      if (!res?.ok) {
-        setErrorMasivo(res?.error || 'Error guardando el lote de clientes.');
-        setImportandoMasivo(false);
-        return;
-      }
-      setProgresoSubida({
-        actual: Math.min(loteLimpio.length, i + chunk.length),
-        total: loteLimpio.length,
-      });
-    }
+    const res = await onImportarClientesMasivo(loteLimpio, (prog) => {
+      setProgresoSubida(prog);
+    });
 
     setImportandoMasivo(false);
+
+    if (!res?.ok) {
+      setErrorMasivo(res?.error || 'Error guardando los clientes en la base de datos.');
+      return;
+    }
+
+    const cantOk = res.importados ?? loteLimpio.length;
+    const cantFail = res.fallidos ?? 0;
+
     reiniciarMasivo();
     setModalMasivo(false);
-    mostrarAviso('ok', `Se importaron ${loteLimpio.length} cliente(s) correctamente.`);
+    setPaginaDir(1);
+    mostrarAviso(
+      'ok',
+      cantFail > 0
+        ? `Se importaron ${cantOk} cliente(s) correctamente (${cantFail} omitido(s) por error: ${res.ultimoError || 'revisar formato'}).`
+        : `Se importaron los ${cantOk} cliente(s) correctamente.`
+    );
   };
 
   const pctAnalisis =
@@ -498,6 +522,742 @@ export default function Clientes({
 
   const inputBase =
     'w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500';
+
+  const modalEditarRender =
+    esAdmin && editando
+      ? createPortal(
+          <div
+            onClick={() => !guardando && setEditando(null)}
+            className="fixed inset-0 z-[9999] bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <form
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={handleGuardarEdicion}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-2xl"
+            >
+              <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+                <h4 className="font-bold text-lg text-slate-800 dark:text-white">Editar Cliente</h4>
+                <button
+                  type="button"
+                  onClick={() => setEditando(null)}
+                  className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    Código Interno
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editando.codigo_interno || ''}
+                    onChange={(e) => setEditando({ ...editando, codigo_interno: e.target.value })}
+                    className={inputBase}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    RIF / Cédula
+                  </label>
+                  <input
+                    type="text"
+                    value={editando.rif || ''}
+                    onChange={(e) => setEditando({ ...editando, rif: e.target.value })}
+                    className={inputBase}
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    Razón Social *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editando.razon_social || ''}
+                    onChange={(e) => setEditando({ ...editando, razon_social: e.target.value })}
+                    className={inputBase}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    Representante
+                  </label>
+                  <input
+                    type="text"
+                    value={editando.representante || ''}
+                    onChange={(e) => setEditando({ ...editando, representante: e.target.value })}
+                    className={inputBase}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    Teléfono(s) (separa con /)
+                  </label>
+                  <input
+                    type="text"
+                    value={editando.telefono || ''}
+                    onChange={(e) => setEditando({ ...editando, telefono: e.target.value })}
+                    className={inputBase}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    Correo
+                  </label>
+                  <input
+                    type="email"
+                    value={editando.correo || ''}
+                    onChange={(e) => setEditando({ ...editando, correo: e.target.value })}
+                    className={inputBase}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    Zona
+                  </label>
+                  <input
+                    type="text"
+                    value={editando.zona || ''}
+                    onChange={(e) => setEditando({ ...editando, zona: e.target.value })}
+                    className={inputBase}
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    Dirección
+                  </label>
+                  <input
+                    type="text"
+                    value={editando.direccion || ''}
+                    onChange={(e) => setEditando({ ...editando, direccion: e.target.value })}
+                    className={inputBase}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    Límite de Crédito ($)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={editando.limite_credito ?? 0}
+                    onChange={(e) => setEditando({ ...editando, limite_credito: e.target.value })}
+                    className={inputBase}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                    Días de Crédito
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="180"
+                    value={editando.dias_credito_default ?? 15}
+                    onChange={(e) =>
+                      setEditando({ ...editando, dias_credito_default: e.target.value })
+                    }
+                    className={inputBase}
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 text-xs">
+                <span className="truncate text-slate-600 dark:text-slate-300">
+                  {editArchivoRif
+                    ? `Nuevo archivo: ${editArchivoRif.name}`
+                    : editando.documento_rif_nombre || 'Sin documento RIF adjunto'}
+                </span>
+                <label className="px-3 py-1.5 bg-indigo-600 text-white font-bold rounded-lg cursor-pointer shrink-0">
+                  Subir / Cambiar RIF
+                  <input
+                    type="file"
+                    onChange={(e) => handleSubirRifIndividual(e.target.files?.[0], true)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={guardando}
+                  onClick={() => setEditando(null)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-xl cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={guardando}
+                  className="px-5 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 rounded-xl cursor-pointer"
+                >
+                  {guardando ? 'Guardando...' : 'Guardar Cambios'}
+                </button>
+              </div>
+            </form>
+          </div>,
+          document.body
+        )
+      : null;
+
+  const modalMasivoRender =
+    esAdmin && modalMasivo
+      ? createPortal(
+          <div
+            onClick={() => !importandoMasivo && !progresoAnalisis.activo && setModalMasivo(false)}
+            className="fixed inset-0 z-[9999] bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-6xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden text-slate-900 dark:text-slate-100"
+            >
+              <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 bg-gradient-to-r from-amber-500/10 via-indigo-500/10 to-transparent shrink-0">
+                <div className="flex items-center gap-3">
+                  <div className="p-2.5 rounded-xl bg-amber-500 text-slate-950">
+                    <Sparkles className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-lg font-bold text-slate-800 dark:text-white">
+                      Carga Masiva de Clientes (Cualquier Archivo)
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Acepta PDF (tabular o escaneado), Excel, CSV, Imágenes (OCR), TXT y JSON ·
+                      Soporta 5.000+ clientes, múltiples teléfonos y códigos XX-0000
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={importandoMasivo}
+                  onClick={() => {
+                    cancelAnalisisRef.current = true;
+                    setModalMasivo(false);
+                  }}
+                  className="p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-5 space-y-4">
+                {errorMasivo && (
+                  <div className="flex items-start gap-2 px-4 py-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs font-medium">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{errorMasivo}</span>
+                  </div>
+                )}
+
+                {!resMasivo && !progresoAnalisis.activo && (
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setArrastrando(true);
+                    }}
+                    onDragLeave={() => setArrastrando(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setArrastrando(false);
+                      const file = e.dataTransfer.files?.[0];
+                      if (file) procesarArchivoMasivo(file);
+                    }}
+                    className={`border-2 border-dashed rounded-2xl p-10 text-center transition ${
+                      arrastrando
+                        ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/30'
+                        : 'border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-950/40'
+                    }`}
+                  >
+                    <div className="flex items-center justify-center gap-4 mb-4">
+                      <div className="p-3.5 rounded-2xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400">
+                        <FileText className="w-8 h-8" />
+                      </div>
+                      <div className="p-3.5 rounded-2xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400">
+                        <FileSpreadsheet className="w-8 h-8" />
+                      </div>
+                    </div>
+
+                    <h4 className="text-base font-bold text-slate-800 dark:text-white">
+                      Arrastra tu listado de clientes en PDF, Excel, CSV, foto o texto aquí
+                    </h4>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 max-w-lg mx-auto mt-1.5 leading-relaxed">
+                      Detecta automáticamente código interno, razón social, RIF, ambos números de
+                      teléfono, zonas y direcciones completas.
+                    </p>
+
+                    <label className="mt-5 inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold rounded-xl shadow-sm cursor-pointer transition">
+                      <Upload className="w-4 h-4" />
+                      Seleccionar Archivo de Clientes
+                      <input
+                        ref={inputMasivoRef}
+                        type="file"
+                        onChange={(e) => procesarArchivoMasivo(e.target.files?.[0])}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {progresoAnalisis.activo && (
+                  <div className="py-12 px-6 text-center space-y-4">
+                    <Loader2 className="w-10 h-10 text-indigo-600 dark:text-indigo-400 animate-spin mx-auto" />
+                    <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
+                      {progresoAnalisis.texto}
+                    </p>
+                    <div className="max-w-md mx-auto space-y-1.5">
+                      <div className="w-full bg-slate-200 dark:bg-slate-800 h-2.5 rounded-full overflow-hidden">
+                        <div
+                          className="bg-indigo-600 h-2.5 transition-all duration-200"
+                          style={{ width: `${pctAnalisis}%` }}
+                        />
+                      </div>
+                      <p className="text-xs text-slate-500">{pctAnalisis}% completado</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        cancelAnalisisRef.current = true;
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold rounded-xl cursor-pointer"
+                    >
+                      <StopCircle className="w-4 h-4" /> Detener y usar lo detectado
+                    </button>
+                  </div>
+                )}
+
+                {resMasivo && !progresoAnalisis.activo && (
+                  <div className="space-y-3">
+                    {importandoMasivo && (
+                      <div className="p-4 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-300 dark:border-indigo-800 space-y-2">
+                        <div className="flex justify-between text-xs font-bold text-indigo-800 dark:text-indigo-200">
+                          <span>{progresoSubida.texto || 'Guardando clientes...'}</span>
+                          <span>
+                            {progresoSubida.actual}/{progresoSubida.total} ({pctSubida}%)
+                          </span>
+                        </div>
+                        <div className="w-full bg-indigo-200 dark:bg-indigo-900 h-2.5 rounded-full overflow-hidden">
+                          <div
+                            className="bg-indigo-600 h-2.5 transition-all duration-200"
+                            style={{ width: `${pctSubida}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-slate-800 dark:text-white">
+                          {resMasivo.nombreArchivo}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-700 font-semibold">
+                          {resMasivo.detalleFormato}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-bold">
+                          {itemsMasivo.length} cliente(s)
+                        </span>
+                        {cantConDosTelefonos > 0 && (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-bold">
+                            {cantConDosTelefonos} con 2+ teléfonos
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={importandoMasivo}
+                        onClick={reiniciarMasivo}
+                        className="px-3 py-1.5 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold rounded-lg cursor-pointer"
+                      >
+                        Cambiar archivo
+                      </button>
+                    </div>
+
+                    {itemsMasivo.length > 0 && (
+                      <>
+                        <div className="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-xs">
+                          <span className="inline-flex items-center gap-1 font-bold text-amber-900 dark:text-amber-200">
+                            <Hash className="w-3.5 h-3.5" /> Formato de Código (XX-0000):
+                          </span>
+                          <input
+                            type="text"
+                            maxLength={4}
+                            value={prefijoCodigoMasivo}
+                            onChange={(e) =>
+                              setPrefijoCodigoMasivo(
+                                e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '')
+                              )
+                            }
+                            placeholder="CL"
+                            className="w-16 px-2 py-1 bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 rounded-lg font-mono font-bold text-center"
+                          />
+                          <button
+                            type="button"
+                            disabled={importandoMasivo}
+                            onClick={() => aplicarFormatoCodigos(true)}
+                            className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold rounded-lg cursor-pointer"
+                          >
+                            Formatear numéricos ({cantCodigosNumericos}) → {prefijoCodigoMasivo || 'CL'}-0001
+                          </button>
+                          <button
+                            type="button"
+                            disabled={importandoMasivo}
+                            onClick={() => aplicarFormatoCodigos(false)}
+                            className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white font-bold rounded-lg cursor-pointer"
+                          >
+                            Renumerar todos ({prefijoCodigoMasivo || 'CL'}-0001…)
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <div className="relative flex-1 min-w-[180px] max-w-xs">
+                            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+                            <input
+                              type="text"
+                              placeholder="Filtrar clientes detectados..."
+                              value={busquedaMasivo}
+                              onChange={(e) => {
+                                setBusquedaMasivo(e.target.value);
+                                setPaginaMasivo(1);
+                              }}
+                              className="w-full pl-8 pr-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
+                            />
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => toggleVisiblesMasivo(true)}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 font-semibold cursor-pointer"
+                          >
+                            Marcar visibles
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleVisiblesMasivo(false)}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 font-semibold cursor-pointer"
+                          >
+                            Desmarcar visibles
+                          </button>
+
+                          <div className="flex items-center gap-1.5 ml-auto flex-wrap">
+                            <input
+                              type="text"
+                              placeholder="Zona masiva..."
+                              value={zonaMasiva}
+                              onChange={(e) => setZonaMasiva(e.target.value)}
+                              className="px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs w-28"
+                            />
+                            <button
+                              type="button"
+                              onClick={aplicarZonaMasiva}
+                              className="px-2.5 py-1.5 bg-indigo-600 text-white rounded-lg font-semibold cursor-pointer"
+                            >
+                              Aplicar
+                            </button>
+
+                            <input
+                              type="number"
+                              min="0"
+                              step="10"
+                              placeholder="Crédito $..."
+                              value={creditoMasivo}
+                              onChange={(e) => setCreditoMasivo(e.target.value)}
+                              className="px-2 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs w-24"
+                            />
+                            <button
+                              type="button"
+                              onClick={aplicarCreditoMasivo}
+                              className="px-2.5 py-1.5 bg-amber-500 text-slate-950 rounded-lg font-bold cursor-pointer"
+                            >
+                              Aplicar
+                            </button>
+
+                            <input
+                              type="number"
+                              min="0"
+                              placeholder="Días..."
+                              value={diasMasivo}
+                              onChange={(e) => setDiasMasivo(e.target.value)}
+                              className="px-2 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs w-16"
+                            />
+                            <button
+                              type="button"
+                              onClick={aplicarDiasMasivo}
+                              className="px-2.5 py-1.5 bg-emerald-600 text-white rounded-lg font-semibold cursor-pointer"
+                            >
+                              Aplicar
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                          <div className="overflow-x-auto max-h-[38vh]">
+                            <table className="w-full text-left text-xs">
+                              <thead className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 uppercase sticky top-0 z-10">
+                                <tr>
+                                  <th className="px-2.5 py-2 w-8">OK</th>
+                                  <th className="px-2.5 py-2 min-w-[105px]">Código</th>
+                                  <th className="px-2.5 py-2 min-w-[190px]">Razón Social *</th>
+                                  <th className="px-2.5 py-2 min-w-[110px]">RIF</th>
+                                  <th className="px-2.5 py-2 min-w-[215px]">Teléfono(s)</th>
+                                  <th className="px-2.5 py-2 min-w-[105px]">Zona</th>
+                                  <th className="px-2.5 py-2 min-w-[155px]">Dirección</th>
+                                  <th className="px-2.5 py-2 w-24">Límite $</th>
+                                  <th className="px-2.5 py-2 w-16">Días</th>
+                                  <th className="px-2 py-2 w-8"></th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900">
+                                {itemsMasivoPagina.map((it) => {
+                                  const numTels = contarTelefonos(it.telefono);
+                                  return (
+                                    <tr
+                                      key={it._tempId}
+                                      className={
+                                        it.seleccionado
+                                          ? 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                                          : 'opacity-45'
+                                      }
+                                    >
+                                      <td className="px-2.5 py-2">
+                                        <input
+                                          type="checkbox"
+                                          checked={it.seleccionado}
+                                          onChange={(e) =>
+                                            actualizarItemMasivo(
+                                              it._tempId,
+                                              'seleccionado',
+                                              e.target.checked
+                                            )
+                                          }
+                                          className="accent-indigo-600 cursor-pointer"
+                                        />
+                                      </td>
+                                      <td className="px-1.5 py-2">
+                                        <input
+                                          type="text"
+                                          value={it.codigo_interno}
+                                          onChange={(e) =>
+                                            actualizarItemMasivo(
+                                              it._tempId,
+                                              'codigo_interno',
+                                              e.target.value.toUpperCase()
+                                            )
+                                          }
+                                          className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-mono text-[11px] font-bold"
+                                        />
+                                      </td>
+                                      <td className="px-1.5 py-2">
+                                        <input
+                                          type="text"
+                                          value={it.razon_social}
+                                          onChange={(e) =>
+                                            actualizarItemMasivo(
+                                              it._tempId,
+                                              'razon_social',
+                                              e.target.value
+                                            )
+                                          }
+                                          className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
+                                        />
+                                      </td>
+                                      <td className="px-1.5 py-2">
+                                        <input
+                                          type="text"
+                                          value={it.rif}
+                                          onChange={(e) =>
+                                            actualizarItemMasivo(it._tempId, 'rif', e.target.value)
+                                          }
+                                          className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-mono text-[11px]"
+                                        />
+                                      </td>
+                                      <td className="px-1.5 py-2">
+                                        <div className="flex items-center gap-1">
+                                          <input
+                                            type="text"
+                                            value={it.telefono}
+                                            onChange={(e) =>
+                                              actualizarItemMasivo(
+                                                it._tempId,
+                                                'telefono',
+                                                e.target.value
+                                              )
+                                            }
+                                            className="flex-1 min-w-0 px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-mono text-[11px]"
+                                          />
+                                          {numTels >= 2 && (
+                                            <span
+                                              title={`${numTels} teléfonos detectados`}
+                                              className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-bold text-[10px] shrink-0"
+                                            >
+                                              {numTels}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </td>
+                                      <td className="px-1.5 py-2">
+                                        <input
+                                          type="text"
+                                          value={it.zona}
+                                          onChange={(e) =>
+                                            actualizarItemMasivo(it._tempId, 'zona', e.target.value)
+                                          }
+                                          className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
+                                        />
+                                      </td>
+                                      <td className="px-1.5 py-2">
+                                        <input
+                                          type="text"
+                                          value={it.direccion}
+                                          onChange={(e) =>
+                                            actualizarItemMasivo(
+                                              it._tempId,
+                                              'direccion',
+                                              e.target.value
+                                            )
+                                          }
+                                          className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
+                                        />
+                                      </td>
+                                      <td className="px-1.5 py-2">
+                                        <input
+                                          type="number"
+                                          min="0"
+                                          step="0.01"
+                                          value={it.limite_credito}
+                                          onChange={(e) =>
+                                            actualizarItemMasivo(
+                                              it._tempId,
+                                              'limite_credito',
+                                              parseFloat(e.target.value) || 0
+                                            )
+                                          }
+                                          className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
+                                        />
+                                      </td>
+                                      <td className="px-1.5 py-2">
+                                        <input
+                                          type="number"
+                                          min="0"
+                                          value={it.dias_credito_default}
+                                          onChange={(e) =>
+                                            actualizarItemMasivo(
+                                              it._tempId,
+                                              'dias_credito_default',
+                                              parseInt(e.target.value, 10) || 0
+                                            )
+                                          }
+                                          className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
+                                        />
+                                      </td>
+                                      <td className="px-1.5 py-2 text-right">
+                                        <button
+                                          type="button"
+                                          onClick={() => eliminarItemMasivo(it._tempId)}
+                                          className="p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 rounded cursor-pointer"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+
+                          {totalPagsMasivo > 1 && (
+                            <div className="px-4 py-2 bg-slate-50 dark:bg-slate-800/70 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs">
+                              <span className="text-slate-500">
+                                Mostrando {(pagMasivoSegura - 1) * POR_PAGINA_IMP + 1} -{' '}
+                                {Math.min(
+                                  pagMasivoSegura * POR_PAGINA_IMP,
+                                  itemsMasivoFiltrados.length
+                                )}{' '}
+                                de {itemsMasivoFiltrados.length}
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={pagMasivoSegura <= 1}
+                                  onClick={() => setPaginaMasivo((p) => Math.max(1, p - 1))}
+                                  className="p-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
+                                >
+                                  <ChevronLeft className="w-4 h-4" />
+                                </button>
+                                <span className="font-bold px-2">
+                                  {pagMasivoSegura} / {totalPagsMasivo}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={pagMasivoSegura >= totalPagsMasivo}
+                                  onClick={() =>
+                                    setPaginaMasivo((p) => Math.min(totalPagsMasivo, p + 1))
+                                  }
+                                  className="p-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
+                                >
+                                  <ChevronRight className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-950/50 shrink-0">
+                <span className="text-xs text-slate-500">
+                  Listos para importar:{' '}
+                  <strong className="text-slate-800 dark:text-white">
+                    {seleccionadosMasivo.length}
+                  </strong>{' '}
+                  cliente(s)
+                </span>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={importandoMasivo}
+                    onClick={() => {
+                      cancelAnalisisRef.current = true;
+                      setModalMasivo(false);
+                    }}
+                    className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      seleccionadosMasivo.length === 0 ||
+                      importandoMasivo ||
+                      progresoAnalisis.activo
+                    }
+                    onClick={confirmarImportacionMasiva}
+                    className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 rounded-xl shadow-sm cursor-pointer"
+                  >
+                    {importandoMasivo ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" /> Subiendo ({pctSubida}%)...
+                      </>
+                    ) : (
+                      <>
+                        <Check className="w-4 h-4" /> Importar {seleccionadosMasivo.length} Cliente(s)
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )
+      : null;
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -805,14 +1565,20 @@ export default function Clientes({
               type="text"
               placeholder="Buscar por código interno, razón social, RIF, representante, zona o teléfono..."
               value={busqueda}
-              onChange={(e) => setBusqueda(e.target.value)}
+              onChange={(e) => {
+                setBusqueda(e.target.value);
+                setPaginaDir(1);
+              }}
               className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
           </div>
 
           <select
             value={filtroZona}
-            onChange={(e) => setFiltroZona(e.target.value)}
+            onChange={(e) => {
+              setFiltroZona(e.target.value);
+              setPaginaDir(1);
+            }}
             className="px-3 py-2.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-700 dark:text-slate-200 sm:w-48"
           >
             <option value="todas">Todas las zonas</option>
@@ -834,7 +1600,10 @@ export default function Clientes({
             <button
               key={tab.id}
               type="button"
-              onClick={() => setFiltroEstado(tab.id)}
+              onClick={() => {
+                setFiltroEstado(tab.id);
+                setPaginaDir(1);
+              }}
               className={`px-3 py-2 rounded-xl text-xs font-bold cursor-pointer transition ${
                 filtroEstado === tab.id
                   ? 'bg-indigo-600 text-white'
@@ -860,14 +1629,14 @@ export default function Clientes({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-              {clientesFiltrados.length === 0 ? (
+              {clientesPagina.length === 0 ? (
                 <tr>
                   <td colSpan="5" className="px-5 py-10 text-center text-slate-400">
                     No se encontraron clientes registrados con estos filtros.
                   </td>
                 </tr>
               ) : (
-                clientesFiltrados.map((c) => {
+                clientesPagina.map((c) => {
                   const telefonosCli = String(c.telefono || '')
                     .split(/\s*\/\s*/)
                     .map((t) => t.trim())
@@ -1002,732 +1771,57 @@ export default function Clientes({
             </tbody>
           </table>
         </div>
-      </div>
 
-      {esAdmin && editando && (
-        <div
-          onClick={() => !guardando && setEditando(null)}
-          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4"
-        >
-          <form
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={handleGuardarEdicion}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-2xl"
-          >
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
-              <h4 className="font-bold text-lg text-slate-800 dark:text-white">Editar Cliente</h4>
+        {totalPagsDir > 1 && (
+          <div className="px-4 py-3 bg-slate-50 dark:bg-slate-800/70 border-t border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-slate-500">
+              Mostrando {(pagDirSegura - 1) * POR_PAGINA_DIR + 1} -{' '}
+              {Math.min(pagDirSegura * POR_PAGINA_DIR, clientesFiltrados.length)} de{' '}
+              <strong>{clientesFiltrados.length}</strong> cliente(s)
+            </span>
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setEditando(null)}
-                className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+                disabled={pagDirSegura <= 1}
+                onClick={() => setPaginaDir(1)}
+                className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 disabled:opacity-40 cursor-pointer font-semibold"
               >
-                <X className="w-5 h-5" />
+                Inicio
               </button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Código Interno
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={editando.codigo_interno || ''}
-                  onChange={(e) => setEditando({ ...editando, codigo_interno: e.target.value })}
-                  className={inputBase}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  RIF / Cédula
-                </label>
-                <input
-                  type="text"
-                  value={editando.rif || ''}
-                  onChange={(e) => setEditando({ ...editando, rif: e.target.value })}
-                  className={inputBase}
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Razón Social *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={editando.razon_social || ''}
-                  onChange={(e) => setEditando({ ...editando, razon_social: e.target.value })}
-                  className={inputBase}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Representante
-                </label>
-                <input
-                  type="text"
-                  value={editando.representante || ''}
-                  onChange={(e) => setEditando({ ...editando, representante: e.target.value })}
-                  className={inputBase}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Teléfono(s) (separa con /)
-                </label>
-                <input
-                  type="text"
-                  value={editando.telefono || ''}
-                  onChange={(e) => setEditando({ ...editando, telefono: e.target.value })}
-                  className={inputBase}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Correo
-                </label>
-                <input
-                  type="email"
-                  value={editando.correo || ''}
-                  onChange={(e) => setEditando({ ...editando, correo: e.target.value })}
-                  className={inputBase}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Zona
-                </label>
-                <input
-                  type="text"
-                  value={editando.zona || ''}
-                  onChange={(e) => setEditando({ ...editando, zona: e.target.value })}
-                  className={inputBase}
-                />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Dirección
-                </label>
-                <input
-                  type="text"
-                  value={editando.direccion || ''}
-                  onChange={(e) => setEditando({ ...editando, direccion: e.target.value })}
-                  className={inputBase}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Límite de Crédito ($)
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={editando.limite_credito ?? 0}
-                  onChange={(e) => setEditando({ ...editando, limite_credito: e.target.value })}
-                  className={inputBase}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Días de Crédito
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  max="180"
-                  value={editando.dias_credito_default ?? 15}
-                  onChange={(e) =>
-                    setEditando({ ...editando, dias_credito_default: e.target.value })
-                  }
-                  className={inputBase}
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 text-xs">
-              <span className="truncate text-slate-600 dark:text-slate-300">
-                {editArchivoRif
-                  ? `Nuevo archivo: ${editArchivoRif.name}`
-                  : editando.documento_rif_nombre || 'Sin documento RIF adjunto'}
+              <button
+                type="button"
+                disabled={pagDirSegura <= 1}
+                onClick={() => setPaginaDir((p) => Math.max(1, p - 1))}
+                className="p-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <span className="font-bold px-2">
+                Pág. {pagDirSegura} / {totalPagsDir}
               </span>
-              <label className="px-3 py-1.5 bg-indigo-600 text-white font-bold rounded-lg cursor-pointer shrink-0">
-                Subir / Cambiar RIF
-                <input
-                  type="file"
-                  onChange={(e) => handleSubirRifIndividual(e.target.files?.[0], true)}
-                  className="hidden"
-                />
-              </label>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                disabled={guardando}
-                onClick={() => setEditando(null)}
-                className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 rounded-xl cursor-pointer"
+                disabled={pagDirSegura >= totalPagsDir}
+                onClick={() => setPaginaDir((p) => Math.min(totalPagsDir, p + 1))}
+                className="p-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
               >
-                Cancelar
+                <ChevronRight className="w-4 h-4" />
               </button>
-              <button
-                type="submit"
-                disabled={guardando}
-                className="px-5 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 rounded-xl cursor-pointer"
-              >
-                {guardando ? 'Guardando...' : 'Guardar Cambios'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {esAdmin && modalMasivo && (
-        <div
-          onClick={() => !importandoMasivo && !progresoAnalisis.activo && setModalMasivo(false)}
-          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-6xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden"
-          >
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 bg-gradient-to-r from-amber-500/10 via-indigo-500/10 to-transparent">
-              <div className="flex items-center gap-3">
-                <div className="p-2.5 rounded-xl bg-amber-500 text-slate-950">
-                  <Sparkles className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-lg font-bold text-slate-800 dark:text-white">
-                    Carga Masiva de Clientes (Cualquier Archivo)
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Acepta PDF (tabular o escaneado), Excel, CSV, Imágenes (OCR), TXT y JSON ·
-                    Soporta múltiples teléfonos y formato de código XX-0000
-                  </p>
-                </div>
-              </div>
               <button
                 type="button"
-                disabled={importandoMasivo}
-                onClick={() => {
-                  cancelAnalisisRef.current = true;
-                  setModalMasivo(false);
-                }}
-                className="p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl cursor-pointer"
+                disabled={pagDirSegura >= totalPagsDir}
+                onClick={() => setPaginaDir(totalPagsDir)}
+                className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 disabled:opacity-40 cursor-pointer font-semibold"
               >
-                <X className="w-5 h-5" />
+                Fin
               </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-5 space-y-4">
-              {errorMasivo && (
-                <div className="flex items-start gap-2 px-4 py-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs font-medium">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{errorMasivo}</span>
-                </div>
-              )}
-
-              {!resMasivo && !progresoAnalisis.activo && (
-                <div
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setArrastrando(true);
-                  }}
-                  onDragLeave={() => setArrastrando(false)}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setArrastrando(false);
-                    const file = e.dataTransfer.files?.[0];
-                    if (file) procesarArchivoMasivo(file);
-                  }}
-                  className={`border-2 border-dashed rounded-2xl p-10 text-center transition ${
-                    arrastrando
-                      ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/30'
-                      : 'border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-950/40'
-                  }`}
-                >
-                  <div className="flex items-center justify-center gap-4 mb-4">
-                    <div className="p-3.5 rounded-2xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400">
-                      <FileText className="w-8 h-8" />
-                    </div>
-                    <div className="p-3.5 rounded-2xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400">
-                      <FileSpreadsheet className="w-8 h-8" />
-                    </div>
-                  </div>
-
-                  <h4 className="text-base font-bold text-slate-800 dark:text-white">
-                    Arrastra tu listado de clientes en PDF, Excel, CSV, foto o texto aquí
-                  </h4>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 max-w-lg mx-auto mt-1.5 leading-relaxed">
-                    Detecta automáticamente código interno, razón social, RIF, ambos números de
-                    teléfono, zonas y direcciones completas.
-                  </p>
-
-                  <label className="mt-5 inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold rounded-xl shadow-sm cursor-pointer transition">
-                    <Upload className="w-4 h-4" />
-                    Seleccionar Archivo de Clientes
-                    <input
-                      ref={inputMasivoRef}
-                      type="file"
-                      onChange={(e) => procesarArchivoMasivo(e.target.files?.[0])}
-                      className="hidden"
-                    />
-                  </label>
-                </div>
-              )}
-
-              {progresoAnalisis.activo && (
-                <div className="py-12 px-6 text-center space-y-4">
-                  <Loader2 className="w-10 h-10 text-indigo-600 dark:text-indigo-400 animate-spin mx-auto" />
-                  <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
-                    {progresoAnalisis.texto}
-                  </p>
-                  <div className="max-w-md mx-auto space-y-1.5">
-                    <div className="w-full bg-slate-200 dark:bg-slate-800 h-2.5 rounded-full overflow-hidden">
-                      <div
-                        className="bg-indigo-600 h-2.5 transition-all duration-200"
-                        style={{ width: `${pctAnalisis}%` }}
-                      />
-                    </div>
-                    <p className="text-xs text-slate-500">{pctAnalisis}% completado</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      cancelAnalisisRef.current = true;
-                    }}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold rounded-xl cursor-pointer"
-                  >
-                    <StopCircle className="w-4 h-4" /> Detener y usar lo detectado
-                  </button>
-                </div>
-              )}
-
-              {resMasivo && !progresoAnalisis.activo && (
-                <div className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-bold text-slate-800 dark:text-white">
-                        {resMasivo.nombreArchivo}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-700 font-semibold">
-                        {resMasivo.detalleFormato}
-                      </span>
-                      <span className="px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-bold">
-                        {itemsMasivo.length} cliente(s)
-                      </span>
-                      {cantConDosTelefonos > 0 && (
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-bold">
-                          {cantConDosTelefonos} con 2+ teléfonos
-                        </span>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      disabled={importandoMasivo}
-                      onClick={reiniciarMasivo}
-                      className="px-3 py-1.5 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold rounded-lg cursor-pointer"
-                    >
-                      Cambiar archivo
-                    </button>
-                  </div>
-
-                  {itemsMasivo.length > 0 && (
-                    <>
-                      {/* Barra para estandarizar códigos al estilo XX-0000 (ej: AZ-0005 / CL-0127) */}
-                      <div className="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-xs">
-                        <span className="inline-flex items-center gap-1 font-bold text-amber-900 dark:text-amber-200">
-                          <Hash className="w-3.5 h-3.5" /> Formato de Código (XX-0000):
-                        </span>
-                        <input
-                          type="text"
-                          maxLength={4}
-                          value={prefijoCodigoMasivo}
-                          onChange={(e) =>
-                            setPrefijoCodigoMasivo(
-                              e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '')
-                            )
-                          }
-                          placeholder="CL"
-                          className="w-16 px-2 py-1 bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 rounded-lg font-mono font-bold text-center"
-                          title="Prefijo de 2 a 4 letras (ej: CL, AZ, CC)"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => aplicarFormatoCodigos(true)}
-                          className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold rounded-lg cursor-pointer"
-                          title="Convierte solo los códigos que son números (ej: 13 -> CL-0013) y conserva los que ya tienen letras (ej: AZ-0005)"
-                        >
-                          Formatear numéricos ({cantCodigosNumericos}) → {prefijoCodigoMasivo || 'CL'}-0001
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => aplicarFormatoCodigos(false)}
-                          className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white font-bold rounded-lg cursor-pointer"
-                          title="Renumera todos los clientes seleccionados en orden correlativo"
-                        >
-                          Renumerar todos ({prefijoCodigoMasivo || 'CL'}-0001…)
-                        </button>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2 text-xs">
-                        <div className="relative flex-1 min-w-[180px] max-w-xs">
-                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
-                          <input
-                            type="text"
-                            placeholder="Filtrar clientes detectados..."
-                            value={busquedaMasivo}
-                            onChange={(e) => {
-                              setBusquedaMasivo(e.target.value);
-                              setPaginaMasivo(1);
-                            }}
-                            className="w-full pl-8 pr-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs"
-                          />
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => toggleVisiblesMasivo(true)}
-                          className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 font-semibold cursor-pointer"
-                        >
-                          Marcar visibles
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => toggleVisiblesMasivo(false)}
-                          className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 font-semibold cursor-pointer"
-                        >
-                          Desmarcar visibles
-                        </button>
-
-                        <div className="flex items-center gap-1.5 ml-auto flex-wrap">
-                          <input
-                            type="text"
-                            placeholder="Zona masiva..."
-                            value={zonaMasiva}
-                            onChange={(e) => setZonaMasiva(e.target.value)}
-                            className="px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs w-28"
-                          />
-                          <button
-                            type="button"
-                            onClick={aplicarZonaMasiva}
-                            className="px-2.5 py-1.5 bg-indigo-600 text-white rounded-lg font-semibold cursor-pointer"
-                          >
-                            Aplicar
-                          </button>
-
-                          <input
-                            type="number"
-                            min="0"
-                            step="10"
-                            placeholder="Crédito $..."
-                            value={creditoMasivo}
-                            onChange={(e) => setCreditoMasivo(e.target.value)}
-                            className="px-2 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs w-24"
-                          />
-                          <button
-                            type="button"
-                            onClick={aplicarCreditoMasivo}
-                            className="px-2.5 py-1.5 bg-amber-500 text-slate-950 rounded-lg font-bold cursor-pointer"
-                          >
-                            Aplicar
-                          </button>
-
-                          <input
-                            type="number"
-                            min="0"
-                            placeholder="Días..."
-                            value={diasMasivo}
-                            onChange={(e) => setDiasMasivo(e.target.value)}
-                            className="px-2 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs w-16"
-                          />
-                          <button
-                            type="button"
-                            onClick={aplicarDiasMasivo}
-                            className="px-2.5 py-1.5 bg-emerald-600 text-white rounded-lg font-semibold cursor-pointer"
-                          >
-                            Aplicar
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-                        <div className="overflow-x-auto max-h-[38vh]">
-                          <table className="w-full text-left text-xs">
-                            <thead className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 uppercase sticky top-0 z-10">
-                              <tr>
-                                <th className="px-2.5 py-2 w-8">OK</th>
-                                <th className="px-2.5 py-2 min-w-[105px]">Código</th>
-                                <th className="px-2.5 py-2 min-w-[190px]">Razón Social *</th>
-                                <th className="px-2.5 py-2 min-w-[110px]">RIF</th>
-                                <th className="px-2.5 py-2 min-w-[215px]">Teléfono(s)</th>
-                                <th className="px-2.5 py-2 min-w-[105px]">Zona</th>
-                                <th className="px-2.5 py-2 min-w-[155px]">Dirección</th>
-                                <th className="px-2.5 py-2 w-24">Límite $</th>
-                                <th className="px-2.5 py-2 w-16">Días</th>
-                                <th className="px-2 py-2 w-8"></th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900">
-                              {itemsMasivoPagina.map((it) => {
-                                const numTels = contarTelefonos(it.telefono);
-                                return (
-                                  <tr
-                                    key={it._tempId}
-                                    className={
-                                      it.seleccionado
-                                        ? 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                                        : 'opacity-45'
-                                    }
-                                  >
-                                    <td className="px-2.5 py-2">
-                                      <input
-                                        type="checkbox"
-                                        checked={it.seleccionado}
-                                        onChange={(e) =>
-                                          actualizarItemMasivo(
-                                            it._tempId,
-                                            'seleccionado',
-                                            e.target.checked
-                                          )
-                                        }
-                                        className="accent-indigo-600 cursor-pointer"
-                                      />
-                                    </td>
-                                    <td className="px-1.5 py-2">
-                                      <input
-                                        type="text"
-                                        value={it.codigo_interno}
-                                        onChange={(e) =>
-                                          actualizarItemMasivo(
-                                            it._tempId,
-                                            'codigo_interno',
-                                            e.target.value.toUpperCase()
-                                          )
-                                        }
-                                        className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-mono text-[11px] font-bold"
-                                      />
-                                    </td>
-                                    <td className="px-1.5 py-2">
-                                      <input
-                                        type="text"
-                                        value={it.razon_social}
-                                        onChange={(e) =>
-                                          actualizarItemMasivo(
-                                            it._tempId,
-                                            'razon_social',
-                                            e.target.value
-                                          )
-                                        }
-                                        className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
-                                      />
-                                    </td>
-                                    <td className="px-1.5 py-2">
-                                      <input
-                                        type="text"
-                                        value={it.rif}
-                                        onChange={(e) =>
-                                          actualizarItemMasivo(it._tempId, 'rif', e.target.value)
-                                        }
-                                        className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-mono text-[11px]"
-                                      />
-                                    </td>
-                                    <td className="px-1.5 py-2">
-                                      <div className="flex items-center gap-1">
-                                        <input
-                                          type="text"
-                                          value={it.telefono}
-                                          onChange={(e) =>
-                                            actualizarItemMasivo(
-                                              it._tempId,
-                                              'telefono',
-                                              e.target.value
-                                            )
-                                          }
-                                          className="flex-1 min-w-0 px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-mono text-[11px]"
-                                        />
-                                        {numTels >= 2 && (
-                                          <span
-                                            title={`${numTels} teléfonos detectados`}
-                                            className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-bold text-[10px] shrink-0"
-                                          >
-                                            {numTels}
-                                          </span>
-                                        )}
-                                      </div>
-                                    </td>
-                                    <td className="px-1.5 py-2">
-                                      <input
-                                        type="text"
-                                        value={it.zona}
-                                        onChange={(e) =>
-                                          actualizarItemMasivo(it._tempId, 'zona', e.target.value)
-                                        }
-                                        className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
-                                      />
-                                    </td>
-                                    <td className="px-1.5 py-2">
-                                      <input
-                                        type="text"
-                                        value={it.direccion}
-                                        onChange={(e) =>
-                                          actualizarItemMasivo(
-                                            it._tempId,
-                                            'direccion',
-                                            e.target.value
-                                          )
-                                        }
-                                        className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
-                                      />
-                                    </td>
-                                    <td className="px-1.5 py-2">
-                                      <input
-                                        type="number"
-                                        min="0"
-                                        step="0.01"
-                                        value={it.limite_credito}
-                                        onChange={(e) =>
-                                          actualizarItemMasivo(
-                                            it._tempId,
-                                            'limite_credito',
-                                            parseFloat(e.target.value) || 0
-                                          )
-                                        }
-                                        className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
-                                      />
-                                    </td>
-                                    <td className="px-1.5 py-2">
-                                      <input
-                                        type="number"
-                                        min="0"
-                                        value={it.dias_credito_default}
-                                        onChange={(e) =>
-                                          actualizarItemMasivo(
-                                            it._tempId,
-                                            'dias_credito_default',
-                                            parseInt(e.target.value, 10) || 0
-                                          )
-                                        }
-                                        className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
-                                      />
-                                    </td>
-                                    <td className="px-1.5 py-2 text-right">
-                                      <button
-                                        type="button"
-                                        onClick={() => eliminarItemMasivo(it._tempId)}
-                                        className="p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 rounded cursor-pointer"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                      </button>
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
-                        </div>
-
-                        {totalPagsMasivo > 1 && (
-                          <div className="px-4 py-2 bg-slate-50 dark:bg-slate-800/70 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs">
-                            <span className="text-slate-500">
-                              Mostrando {(pagMasivoSegura - 1) * POR_PAGINA_IMP + 1} -{' '}
-                              {Math.min(pagMasivoSegura * POR_PAGINA_IMP, itemsMasivoFiltrados.length)}{' '}
-                              de {itemsMasivoFiltrados.length}
-                            </span>
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                disabled={pagMasivoSegura <= 1}
-                                onClick={() => setPaginaMasivo((p) => Math.max(1, p - 1))}
-                                className="p-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
-                              >
-                                <ChevronLeft className="w-4 h-4" />
-                              </button>
-                              <span className="font-bold px-2">
-                                {pagMasivoSegura} / {totalPagsMasivo}
-                              </span>
-                              <button
-                                type="button"
-                                disabled={pagMasivoSegura >= totalPagsMasivo}
-                                onClick={() =>
-                                  setPaginaMasivo((p) => Math.min(totalPagsMasivo, p + 1))
-                                }
-                                className="p-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 disabled:opacity-40 cursor-pointer"
-                              >
-                                <ChevronRight className="w-4 h-4" />
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    </>
-                  )}
-
-                  {importandoMasivo && (
-                    <div className="p-4 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900 space-y-2">
-                      <div className="flex justify-between text-xs font-semibold text-indigo-800 dark:text-indigo-200">
-                        <span>Guardando clientes en la base de datos...</span>
-                        <span>
-                          {progresoSubida.actual}/{progresoSubida.total} ({pctSubida}%)
-                        </span>
-                      </div>
-                      <div className="w-full bg-indigo-200 dark:bg-indigo-900 h-2 rounded-full overflow-hidden">
-                        <div
-                          className="bg-indigo-600 h-2 transition-all duration-200"
-                          style={{ width: `${pctSubida}%` }}
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-950/50">
-              <span className="text-xs text-slate-500">
-                Listos para importar:{' '}
-                <strong className="text-slate-800 dark:text-white">
-                  {seleccionadosMasivo.length}
-                </strong>{' '}
-                cliente(s)
-              </span>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={importandoMasivo}
-                  onClick={() => {
-                    cancelAnalisisRef.current = true;
-                    setModalMasivo(false);
-                  }}
-                  className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  disabled={
-                    seleccionadosMasivo.length === 0 || importandoMasivo || progresoAnalisis.activo
-                  }
-                  onClick={confirmarImportacionMasiva}
-                  className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 rounded-xl shadow-sm cursor-pointer"
-                >
-                  {importandoMasivo ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" /> Importando...
-                    </>
-                  ) : (
-                    <>
-                      <Check className="w-4 h-4" /> Importar {seleccionadosMasivo.length} Cliente(s)
-                    </>
-                  )}
-                </button>
-              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
+
+      {modalEditarRender}
+      {modalMasivoRender}
     </div>
   );
 }

@@ -83,6 +83,21 @@ function normalizar(str) {
     .trim();
 }
 
+function esTextoLeyenda(texto) {
+  const t = normalizar(texto);
+  if (!t) return false;
+  if (/^leyenda\b/.test(t)) return true;
+  if (/\bleyenda\b/.test(t) && /\b(tipo de cliente|contribuyente|consumidor final|exportacion)\b/.test(t)) {
+    return true;
+  }
+  if (/\binterno no gravable\b/.test(t)) return true;
+  if (/\bconsumidor final\b/.test(t) && /\bcontribuyente\b/.test(t)) return true;
+  if (/\bcont\s+contribuyente\b/.test(t) || /\bconf\s+consumidor\b/.test(t) || /\bcoes\s+contribuyente\b/.test(t)) {
+    return true;
+  }
+  return false;
+}
+
 function limpiarNumero(val) {
   if (typeof val === 'number' && !isNaN(val)) return val;
   let str = String(val || '').replace(/[^0-9.,-]/g, '').trim();
@@ -110,7 +125,6 @@ function detectarZonaDeDireccion(direccion) {
   return '';
 }
 
-// Limpia códigos tipo "AZ- 0005" -> "AZ-0005" o "AZ-5" -> "AZ-0005"
 export function normalizarCodigoCliente(valor) {
   const limpio = String(valor || '')
     .toUpperCase()
@@ -128,7 +142,6 @@ export function normalizarCodigoCliente(valor) {
   return limpio;
 }
 
-// Utilidad para formatear códigos masivamente al estilo XX-0000 desde la vista previa
 export function formatearCodigosMasivo(lista, { prefijo = 'CL', soloNumericos = true } = {}) {
   const prefLimpio =
     String(prefijo || 'CL')
@@ -139,7 +152,6 @@ export function formatearCodigosMasivo(lista, { prefijo = 'CL', soloNumericos = 
   const usados = new Set();
   let correlativo = 1;
 
-  // Reservar los códigos que NO se van a cambiar para evitar colisiones
   if (soloNumericos) {
     lista.forEach((it) => {
       const cod = normalizarCodigoCliente(it.codigo_interno);
@@ -165,7 +177,6 @@ export function formatearCodigosMasivo(lista, { prefijo = 'CL', soloNumericos = 
       return { ...it, codigo_interno: nuevo };
     }
 
-    // Renumerar todos los marcados secuencialmente: XX-0001, XX-0002...
     let nuevo = `${prefLimpio}-${String(correlativo).padStart(4, '0')}`;
     while (usados.has(nuevo)) {
       correlativo += 1;
@@ -177,7 +188,6 @@ export function formatearCodigosMasivo(lista, { prefijo = 'CL', soloNumericos = 
   });
 }
 
-// Formatea un número individual de teléfono venezolano (agrega 0 inicial si falta)
 function formatearUnTelefono(raw) {
   const limpio = String(raw || '').trim();
   if (!limpio) return '';
@@ -194,7 +204,6 @@ function formatearUnTelefono(raw) {
   return limpio.replace(/\s+/g, '-');
 }
 
-// Extrae TODOS los teléfonos de una cadena (soporta 2+ números en la misma línea con / , ; o espacio)
 export function extraerTelefonosDeTexto(texto) {
   const crudo = String(texto || '').trim();
   if (!crudo) return [];
@@ -212,11 +221,9 @@ export function extraerTelefonosDeTexto(texto) {
     encontrados.push(formateado);
   };
 
-  // 1. Buscar coincidencias exactas de teléfonos venezolanos (captura todos con /g)
   const matches = crudo.match(REGEX_TEL_GLOBAL) || [];
   matches.forEach(agregar);
 
-  // 2. Respaldo por si hay un número en formato distinto separado por / , ; o salto de línea
   if (encontrados.length === 0) {
     crudo
       .split(/[/,;\n|]+/)
@@ -346,13 +353,14 @@ function autoMapearColumnas(encabezados) {
 function esLineaRuido(linea) {
   const t = normalizar(linea);
   if (!t || t.length < 2) return true;
+  if (esTextoLeyenda(t)) return true;
   if (/^(pagina|pag|page)\s*\d+/.test(t)) return true;
   if (/^\d+\s*(\/|de)\s*\d+$/.test(t)) return true;
   if (/^(listado|reporte|directorio|catalogo)\s+de\s+clientes/.test(t)) return true;
-  if (/^(desde\s+cliente|hasta\s+cliente|tipo\s+de\s+cliente|ordenado\s+por|leyenda\s*:)/.test(t)) {
+  if (/^(desde\s+cliente|hasta\s+cliente|tipo\s+de\s+cliente|ordenado\s+por)/.test(t)) {
     return true;
   }
-  if (/^(fecha|hora|usuario|impreso|emitido|total clientes|total registros)\s*:?/.test(t)) {
+  if (/^(fecha|hora|usuario|impreso|emitido|total clientes|total registros)\b/.test(t)) {
     return true;
   }
   const palabrasHeader = ['codigo', 'descripcion', 'razon social', 'cliente', 'rif', 'telefono', 'direccion', 'zona', 'clase'];
@@ -376,7 +384,6 @@ function extraerDatosDeTextoLinea(lineaCruda) {
     texto = texto.replace(mRif[0], ' ');
   }
 
-  // Extraer TODOS los teléfonos presentes en la línea (1, 2 o más)
   const telsEncontrados = extraerTelefonosDeTexto(texto);
   const telefono = telsEncontrados.join(' / ');
   if (telsEncontrados.length > 0) {
@@ -656,7 +663,14 @@ function asegurarCodigosUnicos(listaCruda, codigosExistentes = []) {
   };
 
   return (listaCruda || [])
-    .filter((c) => String(c.razon_social || '').trim().length > 0)
+    .filter((c) => {
+      const razon = String(c.razon_social || '').trim();
+      const cod = String(c.codigo_interno || '').trim();
+      const combinado = `${cod} ${razon} ${c.direccion || ''}`;
+      if (!razon) return false;
+      if (esTextoLeyenda(combinado) || /^leyenda/i.test(cod)) return false;
+      return true;
+    })
     .map((c, idx) => {
       let cod = normalizarCodigoCliente(c.codigo_interno);
       if (!cod) {
@@ -727,7 +741,6 @@ async function analizarClientesExcel(file, onProgreso) {
   );
   const mapeo = autoMapearColumnas(encabezados);
 
-  // Detectar si hay una segunda columna de teléfono (ej: Teléfono 1 y Teléfono 2 / Móvil)
   const colsTelefonoExtra = encabezados
     .map((h, idx) => ({ idx, p: puntuarHeader(h, 'telefono') }))
     .filter((x) => x.p >= 50 && x.idx !== mapeo.telefono)
@@ -900,7 +913,7 @@ function asignarItemAColumna(itemX, columnas) {
 function esFilaPieOPaginaPdf(texto) {
   const t = normalizar(texto);
   if (!t) return true;
-  if (/^leyenda\s*:/.test(t)) return true;
+  if (esTextoLeyenda(t)) return true;
   if (/^(pagina|pag|page)\s*\d+/.test(t)) return true;
   if (/^\d+\s*(\/|de)\s*\d+$/.test(t)) return true;
   if (/^(total\s+(de\s+)?clientes|total\s+registros|fin\s+del\s+reporte)/.test(t)) return true;
@@ -977,6 +990,7 @@ async function analizarClientesPdf(file, onProgreso, cancelRef) {
             const tipoCli = String(celdas.tipo_cliente || '').trim();
 
             if (!cod && !razon && !rifRaw && !dir && !telFila && !zona && !correo) continue;
+            if (esTextoLeyenda(`${cod} ${razon} ${dir}`)) continue;
 
             const ultimo = clientesTabulares[clientesTabulares.length - 1];
             const iniciaNuevo =

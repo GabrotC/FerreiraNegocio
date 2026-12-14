@@ -20,7 +20,8 @@ const ALIAS_CLIENTES = {
     'representante', 'contacto', 'encargado', 'propietario', 'persona contacto', 'vendedor',
   ],
   telefono: [
-    'telefono', 'telefonos', 'telf', 'telf.', 'tel', 'tel.', 'celular', 'movil', 'whatsapp', 'tlf',
+    'telefono', 'telefonos', 'telefonos/movil', 'telefono/movil', 'telf', 'telf.', 'tel',
+    'tel.', 'celular', 'movil', 'whatsapp', 'tlf',
   ],
   correo: [
     'correo', 'email', 'e-mail', 'mail', 'correo electronico',
@@ -38,6 +39,36 @@ const ALIAS_CLIENTES = {
     'dias credito', 'dias_credito_default', 'dias', 'plazo', 'plazo dias', 'dias plazo',
   ],
 };
+
+const ZONAS_CONOCIDAS = [
+  { regex: /\b(los teques)\b/i, nombre: 'Los Teques' },
+  { regex: /\b(carrizal)\b/i, nombre: 'Carrizal' },
+  { regex: /\b(san antonio de los altos)\b/i, nombre: 'San Antonio de los Altos' },
+  { regex: /\b(guarenas)\b/i, nombre: 'Guarenas' },
+  { regex: /\b(guatire)\b/i, nombre: 'Guatire' },
+  { regex: /\b(cua|charallave|ocumare|santa teresa|santa lucia|valles del tuy)\b/i, nombre: 'Valles del Tuy' },
+  { regex: /\b(la guaira|vargas|catia la mar|maiquetia)\b/i, nombre: 'La Guaira' },
+  { regex: /\b(caracas|distrito capital|libertador|chacao|baruta|el hatillo|petare|catia|montalban|paraiso|la vega|coche|el valle|la urbina|la castellana|bello monte|altamira|sabana grande|23 de enero|las adjuntas|el silen[cs]io|los magallanes)\b/i, nombre: 'Caracas' },
+  { regex: /\b(valencia|naguanagua|san diego|guacara|puerto cabello|carabobo)\b/i, nombre: 'Carabobo' },
+  { regex: /\b(maracay|turmero|cagua|la victoria|aragua)\b/i, nombre: 'Aragua' },
+  { regex: /\b(barquisimeto|cabudare|lara)\b/i, nombre: 'Lara' },
+  { regex: /\b(maracaibo|san francisco|cabimas|zulia)\b/i, nombre: 'Zulia' },
+  { regex: /\b(barcelona|puerto la cruz|lecheria|anaco|el tigre|anzoategui)\b/i, nombre: 'Anzoátegui' },
+  { regex: /\b(puerto ordaz|san felix|ciudad bolivar|bolivar)\b/i, nombre: 'Bolívar' },
+  { regex: /\b(maturin|monagas)\b/i, nombre: 'Monagas' },
+  { regex: /\b(cumana|carupano|sucre)\b/i, nombre: 'Sucre' },
+  { regex: /\b(porlamar|margarita|nueva esparta)\b/i, nombre: 'Nueva Esparta' },
+  { regex: /\b(san cristobal|tachira)\b/i, nombre: 'Táchira' },
+  { regex: /\b(merida|el vigia)\b/i, nombre: 'Mérida' },
+  { regex: /\b(trujillo|valera|bocono)\b/i, nombre: 'Trujillo' },
+  { regex: /\b(coro|punto fijo|falcon)\b/i, nombre: 'Falcón' },
+  { regex: /\b(barinas)\b/i, nombre: 'Barinas' },
+  { regex: /\b(acarigua|araure|guanare|portuguesa)\b/i, nombre: 'Portuguesa' },
+  { regex: /\b(san felipe|yaracuy)\b/i, nombre: 'Yaracuy' },
+  { regex: /\b(san juan de los morros|calabozo|valle de la pascua|guarico)\b/i, nombre: 'Guárico' },
+  { regex: /\b(san fernando|apure)\b/i, nombre: 'Apure' },
+  { regex: /\b(miranda)\b/i, nombre: 'Miranda' },
+];
 
 function normalizar(str) {
   return String(str || '')
@@ -67,18 +98,40 @@ function limpiarNumero(val) {
   return isNaN(n) ? 0 : n;
 }
 
-export function formatearRif(valor) {
-  const limpio = String(valor || '')
-    .toUpperCase()
-    .replace(/[^JVEGPC0-9]/g, '');
-  const m = limpio.match(/^([JVEGPC])(\d{6,9})$/);
-  if (!m) return String(valor || '').trim().toUpperCase();
-  const letra = m[1];
-  const digitos = m[2];
-  if (digitos.length === 9) {
-    return `${letra}-${digitos.slice(0, 8)}-${digitos.slice(8)}`;
+function detectarZonaDeDireccion(direccion) {
+  const txt = normalizar(direccion);
+  if (!txt) return '';
+  for (const z of ZONAS_CONOCIDAS) {
+    if (z.regex.test(txt)) return z.nombre;
   }
-  return `${letra}-${digitos}`;
+  return '';
+}
+
+export function formatearRif(valor) {
+  const crudo = String(valor || '').trim().toUpperCase();
+  if (!crudo) return '';
+  const limpio = crudo.replace(/[^JVEGPC0-9]/g, '');
+
+  const mLetra = limpio.match(/^([JVEGPC])(\d{6,9})$/);
+  if (mLetra) {
+    const letra = mLetra[1];
+    const digitos = mLetra[2];
+    if (digitos.length === 9) {
+      return `${letra}-${digitos.slice(0, 8)}-${digitos.slice(8)}`;
+    }
+    return `${letra}-${digitos}`;
+  }
+
+  // Cédula numérica sin letra (ej: 16.265.561 o 12165587)
+  const mCedula = limpio.match(/^(\d{6,8})$/);
+  if (mCedula) {
+    return `V-${mCedula[1]}`;
+  }
+
+  // Números muy cortos en la columna RIF (ej: "103", "109" repetidos del código)
+  if (/^\d{1,5}$/.test(limpio)) return '';
+
+  return crudo;
 }
 
 async function cerrarPdfSeguro(pdf, loadingTask) {
@@ -154,46 +207,44 @@ function esLineaRuido(linea) {
   if (/^(pagina|pag|page)\s*\d+/.test(t)) return true;
   if (/^\d+\s*(\/|de)\s*\d+$/.test(t)) return true;
   if (/^(listado|reporte|directorio|catalogo)\s+de\s+clientes/.test(t)) return true;
+  if (/^(desde\s+cliente|hasta\s+cliente|tipo\s+de\s+cliente|ordenado\s+por|leyenda\s*:)/.test(t)) {
+    return true;
+  }
   if (/^(fecha|hora|usuario|impreso|emitido|total clientes|total registros)\s*:?/.test(t)) {
     return true;
   }
-  // Encabezado típico de tabla
-  const palabrasHeader = ['codigo', 'razon social', 'cliente', 'rif', 'telefono', 'direccion', 'zona', 'saldo', 'credito'];
+  const palabrasHeader = ['codigo', 'descripcion', 'razon social', 'cliente', 'rif', 'telefono', 'direccion', 'zona', 'clase'];
   const coincidencias = palabrasHeader.filter((p) => t.includes(p)).length;
-  if (coincidencias >= 3 && !/[JVEGPC]-?\d{7,9}/i.test(linea)) return true;
+  if (coincidencias >= 3 && !/[JVEGPC]-?\s*[\d.]{6,12}/i.test(linea)) return true;
   return false;
 }
 
 function extraerDatosDeTextoLinea(lineaCruda) {
   let texto = String(lineaCruda || '').replace(/\s+/g, ' ').trim();
 
-  // 1. Correo
   const mEmail = texto.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/);
   const correo = mEmail ? mEmail[0].toLowerCase() : '';
   if (mEmail) texto = texto.replace(mEmail[0], ' ');
 
-  // 2. RIF / Cédula venezolana
-  const mRif = texto.match(/\b([JVEGPC])\s*[-.]?\s*(\d{6,9})(?:\s*[-.]?\s*(\d))?\b/i);
+  // Soporta RIF con puntos y espacios (ej: V-4.278.602, V- 15.040.703, J-30700229-8)
+  const mRif = texto.match(/\b([JVEGPC])\s*[-.]?\s*(\d{1,3}(?:\.\d{3}){1,2}|\d{6,9})(?:\s*[-.]?\s*(\d))?\b/i);
   let rif = '';
   if (mRif) {
-    const digitos = `${mRif[2]}${mRif[3] || ''}`;
+    const digitos = `${mRif[2].replace(/\./g, '')}${mRif[3] || ''}`;
     rif = formatearRif(`${mRif[1]}${digitos}`);
     texto = texto.replace(mRif[0], ' ');
   }
 
-  // 3. Teléfono venezolano o internacional
   const mTel = texto.match(
-    /(?:\+?58[\s.-]?)?(?:0?4(?:12|14|16|24|26)|0?2\d{2})[\s.-]?\d{3}[\s.-]?\d{2}[\s.-]?\d{2}\b|\b\d{4}[-\s]\d{7}\b/
+    /(?:\+?58[\s.-]?)?(?:0?4(?:12|14|16|24|26)|0?2\d{2})[\s.-]?\d{3}[\s.-]?\d{2}[\s.-]?\d{2}\b|\b\d{3,4}[-\s]\d{7}\b/
   );
   const telefono = mTel ? mTel[0].replace(/\s+/g, '').trim() : '';
   if (mTel) texto = texto.replace(mTel[0], ' ');
 
-  // 4. Código al inicio de la línea (ej: 0001, C-001, CLI-012, 1045)
   let codigo_interno = '';
   const mCodInicio = texto.match(/^([A-Z]{0,4}[-.]?\d{1,7}[A-Z0-9-]*)\s+(.+)$/i);
   if (mCodInicio && !/^0?4(12|14|16|24|26)/.test(mCodInicio[1])) {
     const candidato = mCodInicio[1].toUpperCase();
-    // Evitar confundir años o números sueltos con texto muy corto
     if (candidato.length <= 12 && mCodInicio[2].trim().length >= 3) {
       codigo_interno = candidato;
       texto = mCodInicio[2].trim();
@@ -215,6 +266,9 @@ function parsearBloquesConEtiquetas(lineas) {
 
   const guardarActual = () => {
     if (actual && (actual.razon_social || actual.rif)) {
+      if (!actual.zona && actual.direccion) {
+        actual.zona = detectarZonaDeDireccion(actual.direccion);
+      }
       clientes.push(actual);
     }
     actual = null;
@@ -296,7 +350,6 @@ export function parsearLineasTextoClientes(lineasCrudas) {
 
   if (lineas.length === 0) return [];
 
-  // 1. Revisar si el archivo viene en formato de bloques etiquetados (Cliente: ... / RIF: ...)
   const cantEtiquetasCliente = lineas.filter((l) =>
     /^(?:cliente|raz[oó]n\s+social|nombre|empresa)\s*[:#-]\s*.+/i.test(l)
   ).length;
@@ -305,13 +358,11 @@ export function parsearLineasTextoClientes(lineasCrudas) {
     if (porBloques.length > 0) return porBloques;
   }
 
-  // 2. Formato tabular / listado (típico de PDFs de Profit, Saint, Valery, A2, Galac o TXT)
   const clientes = [];
 
   for (const linea of lineas) {
     if (esLineaRuido(linea)) continue;
 
-    // Si tiene separadores claros (tabulador, punto y coma o pipe)
     const separador = linea.includes('\t')
       ? '\t'
       : linea.includes('|')
@@ -352,7 +403,6 @@ export function parsearLineasTextoClientes(lineasCrudas) {
       }
     }
 
-    // Detectar líneas explícitas de dirección/contacto pertenecientes al cliente anterior
     const ultimo = clientes[clientes.length - 1];
     const mDirCont = linea.match(/^(?:dir\.?|direcci[oó]n|domicilio)\s*[:.-]?\s*(.+)$/i);
     if (mDirCont && ultimo && !ultimo.direccion) {
@@ -377,23 +427,20 @@ export function parsearLineasTextoClientes(lineasCrudas) {
       (extraido.resto.length >= 4 && Boolean(extraido.telefono || extraido.correo));
 
     if (pareceNuevoCliente) {
-      // Si la línea solo traía teléfono/correo sin nombre y ya hay un cliente previo sin esos datos, adjuntarlo
-      if (
-        !extraido.rif &&
-        !extraido.codigo_interno &&
-        extraido.resto.length < 3 &&
-        ultimo
-      ) {
+      if (!extraido.rif && !extraido.codigo_interno && extraido.resto.length < 3 && ultimo) {
         if (extraido.telefono && !ultimo.telefono) ultimo.telefono = extraido.telefono;
         if (extraido.correo && !ultimo.correo) ultimo.correo = extraido.correo;
         continue;
       }
 
-      // Separar posible zona al final si viene dividida por " - " o " / "
       let razon = extraido.resto || extraido.rif || extraido.codigo_interno;
       let zona = '';
       const partesGuion = razon.split(/\s+[-–|]\s+/);
-      if (partesGuion.length >= 2 && partesGuion[0].length >= 4 && partesGuion[partesGuion.length - 1].length <= 32) {
+      if (
+        partesGuion.length >= 2 &&
+        partesGuion[0].length >= 4 &&
+        partesGuion[partesGuion.length - 1].length <= 32
+      ) {
         zona = partesGuion.pop().trim();
         razon = partesGuion.join(' - ').trim();
       }
@@ -411,18 +458,20 @@ export function parsearLineasTextoClientes(lineasCrudas) {
         dias_credito_default: 15,
       });
     } else if (ultimo) {
-      // Línea de continuación (ej. dirección debajo de la razón social)
-      if (extraido.telefono && !ultimo.telefono) ultimo.telefono = extraido.telefono;
+      if (extraido.telefono) {
+        ultimo.telefono = ultimo.telefono
+          ? `${ultimo.telefono} / ${extraido.telefono}`
+          : extraido.telefono;
+      }
       if (extraido.correo && !ultimo.correo) ultimo.correo = extraido.correo;
       if (extraido.resto.length >= 4) {
         if (!ultimo.direccion) {
           ultimo.direccion = extraido.resto;
-        } else if (ultimo.direccion.length < 120) {
+        } else if (ultimo.direccion.length < 140) {
           ultimo.direccion = `${ultimo.direccion}, ${extraido.resto}`;
         }
       }
     } else if (extraido.resto.length >= 4) {
-      // Lista simple de nombres (uno por línea)
       clientes.push({
         codigo_interno: '',
         razon_social: extraido.resto,
@@ -438,7 +487,10 @@ export function parsearLineasTextoClientes(lineasCrudas) {
     }
   }
 
-  return clientes;
+  return clientes.map((c) => ({
+    ...c,
+    zona: c.zona || detectarZonaDeDireccion(c.direccion),
+  }));
 }
 
 function asegurarCodigosUnicos(listaCruda, codigosExistentes = []) {
@@ -447,7 +499,6 @@ function asegurarCodigosUnicos(listaCruda, codigosExistentes = []) {
   );
   const usadosEnLote = new Set();
 
-  // Calcular correlativo libre para nuevos códigos automáticos CLI-001...
   let correlativo = 1;
   existentes.forEach((c) => {
     const m = c.match(/^CLI-(\d+)$/);
@@ -471,7 +522,6 @@ function asegurarCodigosUnicos(listaCruda, codigosExistentes = []) {
       if (!cod) {
         cod = generarNuevoCodigo();
       } else if (usadosEnLote.has(cod)) {
-        // Evitar duplicados dentro del mismo lote (fallo ON CONFLICT en PostgreSQL)
         let sufijo = 2;
         while (usadosEnLote.has(`${cod}-${sufijo}`)) sufijo += 1;
         cod = `${cod}-${sufijo}`;
@@ -487,7 +537,7 @@ function asegurarCodigosUnicos(listaCruda, codigosExistentes = []) {
         representante: String(c.representante || '').trim(),
         telefono: String(c.telefono || '').trim(),
         correo: String(c.correo || '').trim().toLowerCase(),
-        zona: String(c.zona || '').trim(),
+        zona: String(c.zona || '').trim() || detectarZonaDeDireccion(c.direccion),
         direccion: String(c.direccion || '').trim(),
         limite_credito: Math.max(0, Number(c.limite_credito || 0)),
         dias_credito_default: Math.max(0, parseInt(c.dias_credito_default ?? 15, 10) || 0),
@@ -532,10 +582,11 @@ async function analizarClientesExcel(file, onProgreso) {
     }
   }
 
-  const encabezados = (matriz[headerIdx] || []).map((c, i) => String(c || '').trim() || `Col ${i + 1}`);
+  const encabezados = (matriz[headerIdx] || []).map(
+    (c, i) => String(c || '').trim() || `Col ${i + 1}`
+  );
   const mapeo = autoMapearColumnas(encabezados);
 
-  // Si no detectó encabezados claros, tratar cada fila como texto libre
   if (mapeo.razon_social === -1 && mejorScore < 75) {
     const lineasTexto = matriz
       .map((fila) => fila.map((c) => String(c || '').trim()).filter(Boolean).join('\t'))
@@ -560,6 +611,9 @@ async function analizarClientesExcel(file, onProgreso) {
     const cod = String(get('codigo_interno') || '').trim().toUpperCase();
     if (!razon && !rif && !cod) continue;
 
+    const dir = String(get('direccion') || '').trim();
+    const zona = String(get('zona') || '').trim() || detectarZonaDeDireccion(dir);
+
     clientes.push({
       codigo_interno: cod,
       razon_social: razon || rif || cod,
@@ -567,8 +621,8 @@ async function analizarClientesExcel(file, onProgreso) {
       representante: String(get('representante') || '').trim(),
       telefono: String(get('telefono') || '').trim(),
       correo: String(get('correo') || '').trim().toLowerCase(),
-      zona: String(get('zona') || '').trim(),
-      direccion: String(get('direccion') || '').trim(),
+      zona,
+      direccion: dir,
       limite_credito: Math.max(0, limpiarNumero(get('limite_credito'))),
       dias_credito_default:
         get('dias_credito_default') !== ''
@@ -581,34 +635,131 @@ async function analizarClientesExcel(file, onProgreso) {
 }
 
 // ============================================================================
-// PDF (TEXTO NATIVO + RESPALDO AUTOMÁTICO CON OCR PARA PDFs ESCANEADOS)
+// PDF: EXTRACCIÓN POR COORDENADAS DE COLUMNAS (REPORTES TABULARES + MULTILÍNEA)
 // ============================================================================
-function agruparTextoPaginaPdf(textContent) {
+function extraerFilasConCoordenadasPdf(textContent, toleranciaY = 3.2) {
   const items = (textContent.items || [])
     .filter((it) => String(it.str || '').trim() !== '')
     .map((it) => ({
       str: String(it.str).trim(),
       x: it.transform[4],
       y: it.transform[5],
+      w: it.width || 0,
     }));
 
-  // En PDF el eje Y crece hacia arriba -> ordenar de mayor Y a menor Y
+  // En PDF el eje Y crece hacia arriba -> ordenar de arriba hacia abajo y de izq a der
   items.sort((a, b) => b.y - a.y || a.x - b.x);
 
   const filas = [];
   for (const it of items) {
     const ultima = filas[filas.length - 1];
-    if (ultima && Math.abs(ultima.y - it.y) <= 4.5) {
+    if (ultima && Math.abs(ultima.y - it.y) <= toleranciaY) {
       ultima.items.push(it);
     } else {
       filas.push({ y: it.y, items: [it] });
     }
   }
 
-  return filas.map((f) => {
+  filas.forEach((f) => {
     f.items.sort((a, b) => a.x - b.x);
-    return f.items.map((i) => i.str).join(' ').replace(/\s+/g, ' ').trim();
+    f.texto = f.items.map((i) => i.str).join(' ').replace(/\s+/g, ' ').trim();
   });
+
+  return filas;
+}
+
+// Agrupa tokens muy cercanos en el encabezado (ej: "Teléfonos/" + "Móvil" o "Razón" + "Social")
+function agruparTokensEncabezado(items) {
+  const grupos = [];
+  for (const it of items) {
+    const ultimo = grupos[grupos.length - 1];
+    if (ultimo && it.x - ultimo.xFin <= 12) {
+      ultimo.str = `${ultimo.str} ${it.str}`.replace(/\s+/g, ' ').trim();
+      ultimo.xFin = Math.max(ultimo.xFin, it.x + Math.max(it.w, it.str.length * 4.5));
+    } else {
+      grupos.push({
+        str: it.str,
+        x: it.x,
+        xFin: it.x + Math.max(it.w, it.str.length * 4.5),
+      });
+    }
+  }
+  return grupos;
+}
+
+function identificarColumnaHeaderPdf(textoToken, yaTieneRazonSocial) {
+  const norm = normalizar(textoToken);
+  if (!norm) return null;
+
+  if (/^(c[oó]digo|cod\.?|cod\s+cliente|id)$/.test(norm)) return 'codigo_interno';
+  if (/^(descripci[oó]n|raz[oó]n\s+social|nombre|nombre\s+o\s+raz[oó]n|empresa)$/.test(norm)) {
+    return 'razon_social';
+  }
+  if (/^(clase|clasif|grupo|categor[ií]a)$/.test(norm)) return 'clase';
+  if (/^(rif|r\.i\.f\.?|c[eé]dula|ci|nit|documento)$/.test(norm)) return 'rif';
+  if (/^(direcci[oó]n|domicilio|domicilio\s+fiscal|dir\.?)$/.test(norm)) return 'direccion';
+  if (/(tel[eé]fono|m[oó]vil|telf|cel|whatsapp)/.test(norm)) return 'telefono';
+  if (/^(zona|ciudad|estado|sector|ruta)$/.test(norm)) return 'zona';
+  if (/^(correo|email|e-mail|mail)$/.test(norm)) return 'correo';
+  if (/^(representante|contacto|encargado)$/.test(norm)) return 'representante';
+  if (/^(l[ií]mite|cr[eé]dito|cupo)$/.test(norm)) return 'limite_credito';
+  if (/^(d[ií]as|plazo)$/.test(norm)) return 'dias_credito_default';
+  if (/^(tipo\s*cliente|tipo|estatus|condici[oó]n)$/.test(norm)) return 'tipo_cliente';
+  if (norm === 'cliente') return yaTieneRazonSocial ? 'tipo_cliente' : 'razon_social';
+
+  return null;
+}
+
+function detectarFilaEncabezadoPdf(filas) {
+  for (let idx = 0; idx < Math.min(20, filas.length); idx++) {
+    const fila = filas[idx];
+    const tokens = agruparTokensEncabezado(fila.items);
+    const columnas = [];
+    const clavesUsadas = new Set();
+
+    for (const tok of tokens) {
+      const clave = identificarColumnaHeaderPdf(tok.str, clavesUsadas.has('razon_social'));
+      if (clave && !clavesUsadas.has(clave)) {
+        clavesUsadas.add(clave);
+        columnas.push({ key: clave, x: tok.x, label: tok.str });
+      }
+    }
+
+    // Debe tener al menos 3 columnas reconocidas incluyendo razón social o código+RIF
+    if (
+      columnas.length >= 3 &&
+      (clavesUsadas.has('razon_social') || (clavesUsadas.has('codigo_interno') && clavesUsadas.has('rif')))
+    ) {
+      columnas.sort((a, b) => a.x - b.x);
+      return { headerY: fila.y, headerIdx: idx, columnas };
+    }
+  }
+  return null;
+}
+
+function asignarItemAColumna(itemX, columnas) {
+  let elegida = columnas[0];
+  for (let i = 0; i < columnas.length; i++) {
+    if (itemX >= columnas[i].x - 7) {
+      elegida = columnas[i];
+    } else {
+      break;
+    }
+  }
+  return elegida.key;
+}
+
+function esFilaPieOPaginaPdf(texto) {
+  const t = normalizar(texto);
+  if (!t) return true;
+  if (/^leyenda\s*:/.test(t)) return true;
+  if (/^(pagina|pag|page)\s*\d+/.test(t)) return true;
+  if (/^\d+\s*(\/|de)\s*\d+$/.test(t)) return true;
+  if (/^(total\s+(de\s+)?clientes|total\s+registros|fin\s+del\s+reporte)/.test(t)) return true;
+  if (/^(desde\s+cliente|hasta\s+cliente|tipo\s+de\s+cliente|ordenado\s+por|reporte\s+de\s+clientes)/.test(t)) {
+    return true;
+  }
+  return false;
 }
 
 async function analizarClientesPdf(file, onProgreso, cancelRef) {
@@ -618,34 +769,133 @@ async function analizarClientesPdf(file, onProgreso, cancelRef) {
   const pdf = await loadingTask.promise;
   const totalPaginas = pdf.numPages;
 
-  const todasLasLineas = [];
+  const clientesTabulares = [];
+  const todasLasLineasFallback = [];
+  let columnasActivas = null;
+  let usoModoTabular = false;
   let caracteresExtraidos = 0;
 
   try {
-    // 1. Extracción rápida de texto seleccionable en todas las páginas
     for (let p = 1; p <= totalPaginas; p++) {
       if (cancelRef?.current) break;
       if (onProgreso) {
         onProgreso({
-          texto: `Leyendo página ${p} de ${totalPaginas} del PDF...`,
+          texto: `Leyendo página ${p} de ${totalPaginas}${usoModoTabular ? ` (${clientesTabulares.length} clientes)` : ''}...`,
           actual: p,
           total: totalPaginas,
         });
       }
+
       const pagina = await pdf.getPage(p);
       try {
         const textContent = await pagina.getTextContent();
-        const lineasPag = agruparTextoPaginaPdf(textContent);
-        lineasPag.forEach((l) => {
-          caracteresExtraidos += l.length;
-          todasLasLineas.push(l);
+        const filas = extraerFilasConCoordenadasPdf(textContent, 3.2);
+
+        filas.forEach((f) => {
+          caracteresExtraidos += f.texto.length;
+          todasLasLineasFallback.push(f.texto);
         });
+
+        const headerPag = detectarFilaEncabezadoPdf(filas);
+        if (headerPag) {
+          columnasActivas = headerPag.columnas;
+          usoModoTabular = true;
+        }
+
+        if (columnasActivas) {
+          const inicioIdx = headerPag ? headerPag.headerIdx + 1 : 0;
+
+          for (let i = inicioIdx; i < filas.length; i++) {
+            const fila = filas[i];
+            if (headerPag && fila.y >= headerPag.headerY - 2) continue;
+            if (esFilaPieOPaginaPdf(fila.texto)) continue;
+
+            // Distribuir cada fragmento de texto en su columna exacta por coordenada X
+            const celdas = {};
+            for (const it of fila.items) {
+              const colKey = asignarItemAColumna(it.x, columnasActivas);
+              celdas[colKey] = celdas[colKey] ? `${celdas[colKey]} ${it.str}` : it.str;
+            }
+
+            const cod = String(celdas.codigo_interno || '').trim().toUpperCase();
+            const razon = String(celdas.razon_social || '').trim();
+            const rifRaw = String(celdas.rif || '').trim();
+            const dir = String(celdas.direccion || '').trim();
+            const tel = String(celdas.telefono || '').trim();
+            const zona = String(celdas.zona || '').trim();
+            const correo = String(celdas.correo || '').trim().toLowerCase();
+            const rep = String(celdas.representante || '').trim();
+            const tipoCli = String(celdas.tipo_cliente || '').trim();
+
+            if (!cod && !razon && !rifRaw && !dir && !tel && !zona && !correo) continue;
+
+            // Determinar si inicia un cliente nuevo o es continuación multilínea del anterior
+            const ultimo = clientesTabulares[clientesTabulares.length - 1];
+            const iniciaNuevo =
+              Boolean(cod) ||
+              !ultimo ||
+              (Boolean(razon) && (Boolean(rifRaw) || Boolean(tipoCli)));
+
+            if (iniciaNuevo) {
+              const rifLimpio =
+                rifRaw && rifRaw.toUpperCase() === cod && /^\d{1,5}$/.test(rifRaw)
+                  ? ''
+                  : formatearRif(rifRaw);
+
+              clientesTabulares.push({
+                codigo_interno: cod,
+                razon_social: razon || rifLimpio || cod,
+                rif: rifLimpio,
+                representante: rep,
+                telefono: tel,
+                correo,
+                zona,
+                direccion: dir,
+                limite_credito: celdas.limite_credito
+                  ? Math.max(0, limpiarNumero(celdas.limite_credito))
+                  : 0,
+                dias_credito_default: celdas.dias_credito_default
+                  ? Math.max(0, Math.round(limpiarNumero(celdas.dias_credito_default)))
+                  : 15,
+              });
+            } else {
+              // Continuación multilínea del cliente anterior (dirección, 2do teléfono o nombre largo)
+              if (razon) {
+                ultimo.razon_social = `${ultimo.razon_social} ${razon}`.replace(/\s+/g, ' ').trim();
+              }
+              if (dir) {
+                ultimo.direccion = ultimo.direccion
+                  ? `${ultimo.direccion} ${dir}`.replace(/\s+/g, ' ').trim()
+                  : dir;
+              }
+              if (tel) {
+                if (!ultimo.telefono) {
+                  ultimo.telefono = tel;
+                } else if (!ultimo.telefono.includes(tel)) {
+                  ultimo.telefono = `${ultimo.telefono} / ${tel}`;
+                }
+              }
+              if (rifRaw && !ultimo.rif) {
+                ultimo.rif = formatearRif(rifRaw);
+              }
+              if (zona && !ultimo.zona) {
+                ultimo.zona = zona;
+              }
+              if (correo && !ultimo.correo) {
+                ultimo.correo = correo;
+              }
+              if (rep && !ultimo.representante) {
+                ultimo.representante = rep;
+              }
+            }
+          }
+        }
       } finally {
         if (typeof pagina.cleanup === 'function') pagina.cleanup();
       }
     }
 
-    // 2. Si el PDF es escaneado (sin texto seleccionable), aplicar OCR automáticamente
+    // Respaldo OCR automático si el PDF es escaneado (imagen sin texto seleccionable)
     if (caracteresExtraidos < 25 && !cancelRef?.current) {
       const limiteOcr = Math.min(totalPaginas, 40);
       for (let p = 1; p <= limiteOcr; p++) {
@@ -670,7 +920,7 @@ async function analizarClientesPdf(file, onProgreso, cancelRef) {
             .split(/\r?\n/)
             .map((l) => l.trim())
             .filter(Boolean)
-            .forEach((l) => todasLasLineas.push(l));
+            .forEach((l) => todasLasLineasFallback.push(l));
         } finally {
           canvas.width = 0;
           canvas.height = 0;
@@ -682,10 +932,23 @@ async function analizarClientesPdf(file, onProgreso, cancelRef) {
     await cerrarPdfSeguro(pdf, loadingTask);
   }
 
+  if (usoModoTabular && clientesTabulares.length > 0) {
+    return {
+      clientes: clientesTabulares.map((c) => ({
+        ...c,
+        zona: c.zona || detectarZonaDeDireccion(c.direccion),
+      })),
+      totalPaginas,
+      modoTabular: true,
+      textoMuestra: '',
+    };
+  }
+
   return {
-    clientes: parsearLineasTextoClientes(todasLasLineas),
+    clientes: parsearLineasTextoClientes(todasLasLineasFallback),
     totalPaginas,
-    textoMuestra: todasLasLineas.slice(0, 20).join('\n'),
+    modoTabular: false,
+    textoMuestra: todasLasLineasFallback.slice(0, 20).join('\n'),
   };
 }
 
@@ -722,7 +985,9 @@ export async function analizarArchivoClientes(
     textoMuestra = res.textoMuestra;
   } else if (nombre.endsWith('.pdf') || tipo === 'application/pdf') {
     const res = await analizarClientesPdf(file, onProgreso, cancelRef);
-    detalleFormato = `PDF (${res.totalPaginas} pág.)`;
+    detalleFormato = res.modoTabular
+      ? `PDF Tabular (${res.totalPaginas} pág.)`
+      : `PDF (${res.totalPaginas} pág.)`;
     clientesCrudos = res.clientes;
     textoMuestra = res.textoMuestra;
   } else if (
@@ -730,9 +995,13 @@ export async function analizarArchivoClientes(
     /\.(jpg|jpeg|png|webp|bmp|gif|tif|tiff)$/.test(nombre)
   ) {
     detalleFormato = 'Imagen (OCR automático)';
-    if (onProgreso) onProgreso({ texto: 'Leyendo texto de la imagen con OCR...', actual: 20, total: 100 });
+    if (onProgreso) {
+      onProgreso({ texto: 'Leyendo texto de la imagen con OCR...', actual: 20, total: 100 });
+    }
     const texto = await ejecutarOcrImagen(file, (pct) => {
-      if (onProgreso) onProgreso({ texto: `Leyendo imagen con OCR (${pct}%)...`, actual: pct, total: 100 });
+      if (onProgreso) {
+        onProgreso({ texto: `Leyendo imagen con OCR (${pct}%)...`, actual: pct, total: 100 });
+      }
     });
     const lineas = texto.split(/\r?\n/);
     clientesCrudos = parsearLineasTextoClientes(lineas);
@@ -755,7 +1024,6 @@ export async function analizarArchivoClientes(
       dias_credito_default: parseInt(item.dias_credito_default || item.dias || 15, 10) || 15,
     }));
   } else {
-    // Cualquier otro archivo (.txt, .tsv, .xml, .dat, etc.): leer como texto plano
     detalleFormato = 'Archivo de texto / datos';
     if (onProgreso) onProgreso({ texto: 'Leyendo contenido del archivo...', actual: 50, total: 100 });
     const raw = await file.text();
@@ -790,7 +1058,9 @@ export async function extraerDatosDeDocumentoRif(file) {
     try {
       const pagina = await pdf.getPage(1);
       const tc = await pagina.getTextContent();
-      texto = agruparTextoPaginaPdf(tc).join('\n');
+      texto = extraerFilasConCoordenadasPdf(tc, 4)
+        .map((f) => f.texto)
+        .join('\n');
 
       if (texto.trim().length < 20) {
         const viewport = pagina.getViewport({ scale: 1.8 });
@@ -812,8 +1082,8 @@ export async function extraerDatosDeDocumentoRif(file) {
     texto = await file.text();
   }
 
-  const mRif = texto.match(/\b([JVEGPC])\s*[-.]?\s*(\d{6,9})(?:\s*[-.]?\s*(\d))?\b/i);
-  const rif = mRif ? formatearRif(`${mRif[1]}${mRif[2]}${mRif[3] || ''}`) : '';
+  const mRif = texto.match(/\b([JVEGPC])\s*[-.]?\s*(\d{1,3}(?:\.\d{3}){1,2}|\d{6,9})(?:\s*[-.]?\s*(\d))?\b/i);
+  const rif = mRif ? formatearRif(`${mRif[1]}${mRif[2].replace(/\./g, '')}${mRif[3] || ''}`) : '';
 
   let razon_social = '';
   let direccion = '';
@@ -832,7 +1102,10 @@ export async function extraerDatosDeDocumentoRif(file) {
     }
     if (!direccion && /domicilio\s+fiscal/i.test(l)) {
       const resto = l.replace(/domicilio\s+fiscal\s*:?/i, '').trim();
-      const sig = lineas[i + 1] && !/fecha|divisi[oó]n|condici[oó]n/i.test(lineas[i + 1]) ? ` ${lineas[i + 1]}` : '';
+      const sig =
+        lineas[i + 1] && !/fecha|divisi[oó]n|condici[oó]n/i.test(lineas[i + 1])
+          ? ` ${lineas[i + 1]}`
+          : '';
       direccion = `${resto}${sig}`.trim();
     }
   }

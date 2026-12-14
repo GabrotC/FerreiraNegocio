@@ -70,6 +70,9 @@ const ZONAS_CONOCIDAS = [
   { regex: /\b(miranda)\b/i, nombre: 'Miranda' },
 ];
 
+const REGEX_TEL_GLOBAL =
+  /(?:\+?58[\s.-]?)?(?:0?(?:4(?:12|14|16|24|26)|2\d{2}))[\s.-]?\d{3}[\s.-]?\d{2}[\s.-]?\d{2}|(?:\+?58[\s.-]?)?(?:0?(?:4(?:12|14|16|24|26)|2\d{2}))[\s.-]?\d{7}/g;
+
 function normalizar(str) {
   return String(str || '')
     .normalize('NFD')
@@ -107,6 +110,147 @@ function detectarZonaDeDireccion(direccion) {
   return '';
 }
 
+// Limpia códigos tipo "AZ- 0005" -> "AZ-0005" o "AZ-5" -> "AZ-0005"
+export function normalizarCodigoCliente(valor) {
+  const limpio = String(valor || '')
+    .toUpperCase()
+    .replace(/\s*-\s*/g, '-')
+    .replace(/\s+/g, '')
+    .trim();
+  if (!limpio) return '';
+
+  const mPref = limpio.match(/^([A-Z]{1,4})-?(\d{1,6})$/);
+  if (mPref) {
+    const letras = mPref[1];
+    const num = mPref[2].padStart(4, '0');
+    return `${letras}-${num}`;
+  }
+  return limpio;
+}
+
+// Utilidad para formatear códigos masivamente al estilo XX-0000 desde la vista previa
+export function formatearCodigosMasivo(lista, { prefijo = 'CL', soloNumericos = true } = {}) {
+  const prefLimpio =
+    String(prefijo || 'CL')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 4) || 'CL';
+
+  const usados = new Set();
+  let correlativo = 1;
+
+  // Reservar los códigos que NO se van a cambiar para evitar colisiones
+  if (soloNumericos) {
+    lista.forEach((it) => {
+      const cod = normalizarCodigoCliente(it.codigo_interno);
+      if (!it.seleccionado || !/^\d+$/.test(cod)) {
+        if (cod) usados.add(cod);
+      }
+    });
+  }
+
+  return lista.map((it) => {
+    if (!it.seleccionado) return it;
+    const codActual = normalizarCodigoCliente(it.codigo_interno);
+
+    if (soloNumericos) {
+      if (!/^\d+$/.test(codActual)) return { ...it, codigo_interno: codActual };
+      const num = parseInt(codActual, 10);
+      let nuevo = `${prefLimpio}-${String(isNaN(num) ? correlativo++ : num).padStart(4, '0')}`;
+      let extra = 2;
+      while (usados.has(nuevo)) {
+        nuevo = `${prefLimpio}-${String(num).padStart(4, '0')}-${extra++}`;
+      }
+      usados.add(nuevo);
+      return { ...it, codigo_interno: nuevo };
+    }
+
+    // Renumerar todos los marcados secuencialmente: XX-0001, XX-0002...
+    let nuevo = `${prefLimpio}-${String(correlativo).padStart(4, '0')}`;
+    while (usados.has(nuevo)) {
+      correlativo += 1;
+      nuevo = `${prefLimpio}-${String(correlativo).padStart(4, '0')}`;
+    }
+    correlativo += 1;
+    usados.add(nuevo);
+    return { ...it, codigo_interno: nuevo };
+  });
+}
+
+// Formatea un número individual de teléfono venezolano (agrega 0 inicial si falta)
+function formatearUnTelefono(raw) {
+  const limpio = String(raw || '').trim();
+  if (!limpio) return '';
+  let digitos = limpio.replace(/\D/g, '');
+  if (digitos.startsWith('58') && digitos.length === 12) {
+    digitos = `0${digitos.slice(2)}`;
+  } else if (digitos.length === 10 && /^[24]/.test(digitos)) {
+    digitos = `0${digitos}`;
+  }
+
+  if (digitos.length === 11 && digitos.startsWith('0')) {
+    return `${digitos.slice(0, 4)}-${digitos.slice(4, 7)}-${digitos.slice(7, 9)}-${digitos.slice(9, 11)}`;
+  }
+  return limpio.replace(/\s+/g, '-');
+}
+
+// Extrae TODOS los teléfonos de una cadena (soporta 2+ números en la misma línea con / , ; o espacio)
+export function extraerTelefonosDeTexto(texto) {
+  const crudo = String(texto || '').trim();
+  if (!crudo) return [];
+
+  const encontrados = [];
+  const vistos = new Set();
+
+  const agregar = (cand) => {
+    const formateado = formatearUnTelefono(cand);
+    const digitos = formateado.replace(/\D/g, '');
+    if (digitos.length < 7) return;
+    const clave = digitos.slice(-10);
+    if (vistos.has(clave)) return;
+    vistos.add(clave);
+    encontrados.push(formateado);
+  };
+
+  // 1. Buscar coincidencias exactas de teléfonos venezolanos (captura todos con /g)
+  const matches = crudo.match(REGEX_TEL_GLOBAL) || [];
+  matches.forEach(agregar);
+
+  // 2. Respaldo por si hay un número en formato distinto separado por / , ; o salto de línea
+  if (encontrados.length === 0) {
+    crudo
+      .split(/[/,;\n|]+/)
+      .map((p) => p.replace(/\b(cont\.?|conf\.?|coes\.?|expo\.?|inng\.?)\b/gi, '').trim())
+      .forEach((parte) => {
+        if (parte.replace(/\D/g, '').length >= 7) {
+          agregar(parte);
+        }
+      });
+  }
+
+  return encontrados;
+}
+
+export function unirTelefonos(telActual, telNuevo) {
+  const lista = [
+    ...extraerTelefonosDeTexto(telActual),
+    ...extraerTelefonosDeTexto(telNuevo),
+  ];
+  const unicos = [];
+  const vistos = new Set();
+  for (const t of lista) {
+    const clave = t.replace(/\D/g, '').slice(-10);
+    if (!clave || vistos.has(clave)) continue;
+    vistos.add(clave);
+    unicos.push(t);
+  }
+  return unicos.join(' / ');
+}
+
+export function contarTelefonos(telStr) {
+  return extraerTelefonosDeTexto(telStr).length;
+}
+
 export function formatearRif(valor) {
   const crudo = String(valor || '').trim().toUpperCase();
   if (!crudo) return '';
@@ -122,13 +266,11 @@ export function formatearRif(valor) {
     return `${letra}-${digitos}`;
   }
 
-  // Cédula numérica sin letra (ej: 16.265.561 o 12165587)
   const mCedula = limpio.match(/^(\d{6,8})$/);
   if (mCedula) {
     return `V-${mCedula[1]}`;
   }
 
-  // Números muy cortos en la columna RIF (ej: "103", "109" repetidos del código)
   if (/^\d{1,5}$/.test(limpio)) return '';
 
   return crudo;
@@ -226,7 +368,6 @@ function extraerDatosDeTextoLinea(lineaCruda) {
   const correo = mEmail ? mEmail[0].toLowerCase() : '';
   if (mEmail) texto = texto.replace(mEmail[0], ' ');
 
-  // Soporta RIF con puntos y espacios (ej: V-4.278.602, V- 15.040.703, J-30700229-8)
   const mRif = texto.match(/\b([JVEGPC])\s*[-.]?\s*(\d{1,3}(?:\.\d{3}){1,2}|\d{6,9})(?:\s*[-.]?\s*(\d))?\b/i);
   let rif = '';
   if (mRif) {
@@ -235,16 +376,17 @@ function extraerDatosDeTextoLinea(lineaCruda) {
     texto = texto.replace(mRif[0], ' ');
   }
 
-  const mTel = texto.match(
-    /(?:\+?58[\s.-]?)?(?:0?4(?:12|14|16|24|26)|0?2\d{2})[\s.-]?\d{3}[\s.-]?\d{2}[\s.-]?\d{2}\b|\b\d{3,4}[-\s]\d{7}\b/
-  );
-  const telefono = mTel ? mTel[0].replace(/\s+/g, '').trim() : '';
-  if (mTel) texto = texto.replace(mTel[0], ' ');
+  // Extraer TODOS los teléfonos presentes en la línea (1, 2 o más)
+  const telsEncontrados = extraerTelefonosDeTexto(texto);
+  const telefono = telsEncontrados.join(' / ');
+  if (telsEncontrados.length > 0) {
+    texto = texto.replace(REGEX_TEL_GLOBAL, ' ').replace(/\s*\/\s*/g, ' ');
+  }
 
   let codigo_interno = '';
   const mCodInicio = texto.match(/^([A-Z]{0,4}[-.]?\d{1,7}[A-Z0-9-]*)\s+(.+)$/i);
   if (mCodInicio && !/^0?4(12|14|16|24|26)/.test(mCodInicio[1])) {
-    const candidato = mCodInicio[1].toUpperCase();
+    const candidato = normalizarCodigoCliente(mCodInicio[1]);
     if (candidato.length <= 12 && mCodInicio[2].trim().length >= 3) {
       codigo_interno = candidato;
       texto = mCodInicio[2].trim();
@@ -299,7 +441,7 @@ function parsearBloquesConEtiquetas(lineas) {
 
     const mCod = linea.match(/^(?:c[oó]digo(?:\s+interno)?|cod\.?)\s*[:#-]\s*(.+)$/i);
     if (mCod) {
-      actual.codigo_interno = mCod[1].trim().toUpperCase();
+      actual.codigo_interno = normalizarCodigoCliente(mCod[1]);
       continue;
     }
     const mRif = linea.match(/^(?:rif|r\.i\.f\.?|c[eé]dula)\s*[:#-]\s*(.+)$/i);
@@ -307,9 +449,9 @@ function parsearBloquesConEtiquetas(lineas) {
       actual.rif = formatearRif(mRif[1]);
       continue;
     }
-    const mTel = linea.match(/^(?:tel[eé]fono|telf?\.?|cel\.?|whatsapp)\s*[:#-]\s*(.+)$/i);
+    const mTel = linea.match(/^(?:tel[eé]fonos?|telf?\.?|cel\.?|m[oó]vil|whatsapp)\s*[:#-]\s*(.+)$/i);
     if (mTel) {
-      actual.telefono = mTel[1].trim();
+      actual.telefono = unirTelefonos(actual.telefono, mTel[1]);
       continue;
     }
     const mMail = linea.match(/^(?:correo|email|e-mail)\s*[:#-]\s*(.+)$/i);
@@ -379,9 +521,9 @@ export function parsearLineasTextoClientes(lineasCrudas) {
           partes.find(
             (p) =>
               p.length >= 3 &&
-              p.toUpperCase() !== extraido.codigo_interno &&
+              normalizarCodigoCliente(p) !== extraido.codigo_interno &&
               formatearRif(p) !== extraido.rif &&
-              p !== extraido.telefono &&
+              !extraido.telefono.includes(p) &&
               p.toLowerCase() !== extraido.correo
           ) || extraido.resto;
 
@@ -428,7 +570,7 @@ export function parsearLineasTextoClientes(lineasCrudas) {
 
     if (pareceNuevoCliente) {
       if (!extraido.rif && !extraido.codigo_interno && extraido.resto.length < 3 && ultimo) {
-        if (extraido.telefono && !ultimo.telefono) ultimo.telefono = extraido.telefono;
+        if (extraido.telefono) ultimo.telefono = unirTelefonos(ultimo.telefono, extraido.telefono);
         if (extraido.correo && !ultimo.correo) ultimo.correo = extraido.correo;
         continue;
       }
@@ -459,9 +601,7 @@ export function parsearLineasTextoClientes(lineasCrudas) {
       });
     } else if (ultimo) {
       if (extraido.telefono) {
-        ultimo.telefono = ultimo.telefono
-          ? `${ultimo.telefono} / ${extraido.telefono}`
-          : extraido.telefono;
+        ultimo.telefono = unirTelefonos(ultimo.telefono, extraido.telefono);
       }
       if (extraido.correo && !ultimo.correo) ultimo.correo = extraido.correo;
       if (extraido.resto.length >= 4) {
@@ -495,21 +635,21 @@ export function parsearLineasTextoClientes(lineasCrudas) {
 
 function asegurarCodigosUnicos(listaCruda, codigosExistentes = []) {
   const existentes = new Set(
-    (codigosExistentes || []).map((c) => String(c || '').trim().toUpperCase()).filter(Boolean)
+    (codigosExistentes || []).map((c) => normalizarCodigoCliente(c)).filter(Boolean)
   );
   const usadosEnLote = new Set();
 
   let correlativo = 1;
   existentes.forEach((c) => {
-    const m = c.match(/^CLI-(\d+)$/);
+    const m = c.match(/^CL-(\d+)$/);
     if (m) correlativo = Math.max(correlativo, parseInt(m[1], 10) + 1);
   });
 
   const generarNuevoCodigo = () => {
-    let candidato = `CLI-${String(correlativo).padStart(3, '0')}`;
+    let candidato = `CL-${String(correlativo).padStart(4, '0')}`;
     while (existentes.has(candidato) || usadosEnLote.has(candidato)) {
       correlativo += 1;
-      candidato = `CLI-${String(correlativo).padStart(3, '0')}`;
+      candidato = `CL-${String(correlativo).padStart(4, '0')}`;
     }
     correlativo += 1;
     return candidato;
@@ -518,7 +658,7 @@ function asegurarCodigosUnicos(listaCruda, codigosExistentes = []) {
   return (listaCruda || [])
     .filter((c) => String(c.razon_social || '').trim().length > 0)
     .map((c, idx) => {
-      let cod = String(c.codigo_interno || '').trim().toUpperCase();
+      let cod = normalizarCodigoCliente(c.codigo_interno);
       if (!cod) {
         cod = generarNuevoCodigo();
       } else if (usadosEnLote.has(cod)) {
@@ -535,7 +675,7 @@ function asegurarCodigosUnicos(listaCruda, codigosExistentes = []) {
         razon_social: String(c.razon_social || '').trim(),
         rif: c.rif ? formatearRif(c.rif) : '',
         representante: String(c.representante || '').trim(),
-        telefono: String(c.telefono || '').trim(),
+        telefono: unirTelefonos('', c.telefono),
         correo: String(c.correo || '').trim().toLowerCase(),
         zona: String(c.zona || '').trim() || detectarZonaDeDireccion(c.direccion),
         direccion: String(c.direccion || '').trim(),
@@ -587,6 +727,12 @@ async function analizarClientesExcel(file, onProgreso) {
   );
   const mapeo = autoMapearColumnas(encabezados);
 
+  // Detectar si hay una segunda columna de teléfono (ej: Teléfono 1 y Teléfono 2 / Móvil)
+  const colsTelefonoExtra = encabezados
+    .map((h, idx) => ({ idx, p: puntuarHeader(h, 'telefono') }))
+    .filter((x) => x.p >= 50 && x.idx !== mapeo.telefono)
+    .map((x) => x.idx);
+
   if (mapeo.razon_social === -1 && mejorScore < 75) {
     const lineasTexto = matriz
       .map((fila) => fila.map((c) => String(c || '').trim()).filter(Boolean).join('\t'))
@@ -608,8 +754,13 @@ async function analizarClientesExcel(file, onProgreso) {
 
     const razon = String(get('razon_social') || '').trim();
     const rif = String(get('rif') || '').trim();
-    const cod = String(get('codigo_interno') || '').trim().toUpperCase();
+    const cod = normalizarCodigoCliente(get('codigo_interno'));
     if (!razon && !rif && !cod) continue;
+
+    let telUnido = unirTelefonos('', get('telefono'));
+    for (const idxExtra of colsTelefonoExtra) {
+      telUnido = unirTelefonos(telUnido, fila[idxExtra]);
+    }
 
     const dir = String(get('direccion') || '').trim();
     const zona = String(get('zona') || '').trim() || detectarZonaDeDireccion(dir);
@@ -619,7 +770,7 @@ async function analizarClientesExcel(file, onProgreso) {
       razon_social: razon || rif || cod,
       rif: formatearRif(rif),
       representante: String(get('representante') || '').trim(),
-      telefono: String(get('telefono') || '').trim(),
+      telefono: telUnido,
       correo: String(get('correo') || '').trim().toLowerCase(),
       zona,
       direccion: dir,
@@ -647,7 +798,6 @@ function extraerFilasConCoordenadasPdf(textContent, toleranciaY = 3.2) {
       w: it.width || 0,
     }));
 
-  // En PDF el eje Y crece hacia arriba -> ordenar de arriba hacia abajo y de izq a der
   items.sort((a, b) => b.y - a.y || a.x - b.x);
 
   const filas = [];
@@ -668,7 +818,6 @@ function extraerFilasConCoordenadasPdf(textContent, toleranciaY = 3.2) {
   return filas;
 }
 
-// Agrupa tokens muy cercanos en el encabezado (ej: "Teléfonos/" + "Móvil" o "Razón" + "Social")
 function agruparTokensEncabezado(items) {
   const grupos = [];
   for (const it of items) {
@@ -725,7 +874,6 @@ function detectarFilaEncabezadoPdf(filas) {
       }
     }
 
-    // Debe tener al menos 3 columnas reconocidas incluyendo razón social o código+RIF
     if (
       columnas.length >= 3 &&
       (clavesUsadas.has('razon_social') || (clavesUsadas.has('codigo_interno') && clavesUsadas.has('rif')))
@@ -810,26 +958,26 @@ async function analizarClientesPdf(file, onProgreso, cancelRef) {
             if (headerPag && fila.y >= headerPag.headerY - 2) continue;
             if (esFilaPieOPaginaPdf(fila.texto)) continue;
 
-            // Distribuir cada fragmento de texto en su columna exacta por coordenada X
             const celdas = {};
             for (const it of fila.items) {
               const colKey = asignarItemAColumna(it.x, columnasActivas);
               celdas[colKey] = celdas[colKey] ? `${celdas[colKey]} ${it.str}` : it.str;
             }
 
-            const cod = String(celdas.codigo_interno || '').trim().toUpperCase();
+            const cod = normalizarCodigoCliente(celdas.codigo_interno);
             const razon = String(celdas.razon_social || '').trim();
             const rifRaw = String(celdas.rif || '').trim();
             const dir = String(celdas.direccion || '').trim();
-            const tel = String(celdas.telefono || '').trim();
+            const telRaw = String(celdas.telefono || '').trim();
+            const telExtraDeTipo = extraerTelefonosDeTexto(celdas.tipo_cliente).join(' / ');
+            const telFila = unirTelefonos(telRaw, telExtraDeTipo);
             const zona = String(celdas.zona || '').trim();
             const correo = String(celdas.correo || '').trim().toLowerCase();
             const rep = String(celdas.representante || '').trim();
             const tipoCli = String(celdas.tipo_cliente || '').trim();
 
-            if (!cod && !razon && !rifRaw && !dir && !tel && !zona && !correo) continue;
+            if (!cod && !razon && !rifRaw && !dir && !telFila && !zona && !correo) continue;
 
-            // Determinar si inicia un cliente nuevo o es continuación multilínea del anterior
             const ultimo = clientesTabulares[clientesTabulares.length - 1];
             const iniciaNuevo =
               Boolean(cod) ||
@@ -847,7 +995,7 @@ async function analizarClientesPdf(file, onProgreso, cancelRef) {
                 razon_social: razon || rifLimpio || cod,
                 rif: rifLimpio,
                 representante: rep,
-                telefono: tel,
+                telefono: telFila,
                 correo,
                 zona,
                 direccion: dir,
@@ -859,7 +1007,6 @@ async function analizarClientesPdf(file, onProgreso, cancelRef) {
                   : 15,
               });
             } else {
-              // Continuación multilínea del cliente anterior (dirección, 2do teléfono o nombre largo)
               if (razon) {
                 ultimo.razon_social = `${ultimo.razon_social} ${razon}`.replace(/\s+/g, ' ').trim();
               }
@@ -868,12 +1015,8 @@ async function analizarClientesPdf(file, onProgreso, cancelRef) {
                   ? `${ultimo.direccion} ${dir}`.replace(/\s+/g, ' ').trim()
                   : dir;
               }
-              if (tel) {
-                if (!ultimo.telefono) {
-                  ultimo.telefono = tel;
-                } else if (!ultimo.telefono.includes(tel)) {
-                  ultimo.telefono = `${ultimo.telefono} / ${tel}`;
-                }
+              if (telFila) {
+                ultimo.telefono = unirTelefonos(ultimo.telefono, telFila);
               }
               if (rifRaw && !ultimo.rif) {
                 ultimo.rif = formatearRif(rifRaw);
@@ -895,7 +1038,6 @@ async function analizarClientesPdf(file, onProgreso, cancelRef) {
       }
     }
 
-    // Respaldo OCR automático si el PDF es escaneado (imagen sin texto seleccionable)
     if (caracteresExtraidos < 25 && !cancelRef?.current) {
       const limiteOcr = Math.min(totalPaginas, 40);
       for (let p = 1; p <= limiteOcr; p++) {
@@ -1016,7 +1158,7 @@ export async function analizarArchivoClientes(
       razon_social: item.razon_social || item.nombre || item.cliente || '',
       rif: item.rif || '',
       representante: item.representante || item.contacto || '',
-      telefono: item.telefono || '',
+      telefono: unirTelefonos(item.telefono || '', item.telefono2 || item.movil || ''),
       correo: item.correo || item.email || '',
       zona: item.zona || item.ciudad || '',
       direccion: item.direccion || '',

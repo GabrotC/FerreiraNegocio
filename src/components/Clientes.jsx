@@ -4,12 +4,16 @@ import {
   Building2, Plus, Search, Upload, FileSpreadsheet, FileText, Pencil, Trash2,
   Check, X, AlertCircle, CheckCircle2, Phone, Mail, MapPin, User, ShieldAlert,
   Wallet, ExternalLink, Loader2, Sparkles, ChevronLeft, ChevronRight, StopCircle,
-  Ban,
+  Ban, Hash,
 } from 'lucide-react';
 import {
   analizarArchivoClientes,
   extraerDatosDeDocumentoRif,
   formatearRif,
+  formatearCodigosMasivo,
+  normalizarCodigoCliente,
+  contarTelefonos,
+  unirTelefonos,
 } from '../lib/clientesImporter';
 
 const POR_PAGINA_IMP = 40;
@@ -59,6 +63,7 @@ export default function Clientes({
   const [itemsMasivo, setItemsMasivo] = useState([]);
   const [busquedaMasivo, setBusquedaMasivo] = useState('');
   const [paginaMasivo, setPaginaMasivo] = useState(1);
+  const [prefijoCodigoMasivo, setPrefijoCodigoMasivo] = useState('CL');
   const [zonaMasiva, setZonaMasiva] = useState('');
   const [creditoMasivo, setCreditoMasivo] = useState('');
   const [diasMasivo, setDiasMasivo] = useState('');
@@ -170,12 +175,25 @@ export default function Clientes({
     return itemsMasivoFiltrados.slice(ini, ini + POR_PAGINA_IMP);
   }, [itemsMasivoFiltrados, pagMasivoSegura]);
 
+  const cantConDosTelefonos = useMemo(
+    () => itemsMasivo.filter((it) => contarTelefonos(it.telefono) >= 2).length,
+    [itemsMasivo]
+  );
+
+  const cantCodigosNumericos = useMemo(
+    () => itemsMasivo.filter((it) => /^\d+$/.test(String(it.codigo_interno || '').trim())).length,
+    [itemsMasivo]
+  );
+
   const siguienteCodigo = useMemo(() => {
     const nums = clientes
-      .map((c) => parseInt(String(c.codigo_interno || '').replace(/\D/g, ''), 10))
+      .map((c) => {
+        const m = String(c.codigo_interno || '').match(/(\d+)$/);
+        return m ? parseInt(m[1], 10) : NaN;
+      })
       .filter((n) => !isNaN(n));
     const next = (nums.length > 0 ? Math.max(...nums) : clientes.length) + 1;
-    return `CLI-${String(next).padStart(3, '0')}`;
+    return `CL-${String(next).padStart(4, '0')}`;
   }, [clientes]);
 
   const handleSubirRifIndividual = async (file, esEdicion = false) => {
@@ -226,11 +244,11 @@ export default function Clientes({
     setGuardando(true);
 
     const res = await onCrearCliente({
-      codigo_interno: (formCli.codigo_interno.trim() || siguienteCodigo).toUpperCase(),
+      codigo_interno: normalizarCodigoCliente(formCli.codigo_interno || siguienteCodigo),
       razon_social: formCli.razon_social.trim(),
       rif: formCli.rif ? formatearRif(formCli.rif) : '',
       representante: formCli.representante.trim(),
-      telefono: formCli.telefono.trim(),
+      telefono: unirTelefonos('', formCli.telefono) || formCli.telefono.trim(),
       correo: formCli.correo.trim().toLowerCase(),
       zona: formCli.zona.trim(),
       direccion: formCli.direccion.trim(),
@@ -268,11 +286,11 @@ export default function Clientes({
     const res = await onActualizarCliente(
       editando.id,
       {
-        codigo_interno: (editando.codigo_interno || '').trim().toUpperCase(),
+        codigo_interno: normalizarCodigoCliente(editando.codigo_interno),
         razon_social: (editando.razon_social || '').trim(),
         rif: editando.rif ? formatearRif(editando.rif) : '',
         representante: (editando.representante || '').trim(),
-        telefono: (editando.telefono || '').trim(),
+        telefono: unirTelefonos('', editando.telefono) || (editando.telefono || '').trim(),
         correo: (editando.correo || '').trim().toLowerCase(),
         zona: (editando.zona || '').trim(),
         direccion: (editando.direccion || '').trim(),
@@ -296,13 +314,13 @@ export default function Clientes({
   const descargarPlantillaExcel = () => {
     const ejemplo = [
       {
-        codigo_interno: 'CLI-001',
+        codigo_interno: 'AZ-0005',
         razon_social: 'REPUESTOS EL PROGRESO C.A.',
         rif: 'J-30123456-7',
         representante: 'Carlos Mendoza',
-        telefono: '0414-1234567',
+        telefono: '0212-324-03-70 / 0424-134-40-17',
         correo: 'compras@progreso.com',
-        zona: 'Caracas - El Paraíso',
+        zona: 'Caracas',
         direccion: 'Av. Páez, Local 12',
         limite_credito: 500,
         dias_credito_default: 15,
@@ -382,6 +400,13 @@ export default function Clientes({
     );
   };
 
+  const aplicarFormatoCodigos = (soloNumericos) => {
+    const pref = prefijoCodigoMasivo.trim().toUpperCase() || 'CL';
+    setItemsMasivo((prev) =>
+      formatearCodigosMasivo(prev, { prefijo: pref, soloNumericos })
+    );
+  };
+
   const aplicarZonaMasiva = () => {
     if (!zonaMasiva.trim()) return;
     setItemsMasivo((prev) =>
@@ -416,7 +441,7 @@ export default function Clientes({
 
     const vistos = new Set();
     const loteLimpio = seleccionadosMasivo.map((it, idx) => {
-      let cod = String(it.codigo_interno || `CLI-${idx + 1}`).trim().toUpperCase();
+      let cod = normalizarCodigoCliente(it.codigo_interno) || `CL-${String(idx + 1).padStart(4, '0')}`;
       if (vistos.has(cod)) {
         let s = 2;
         while (vistos.has(`${cod}-${s}`)) s += 1;
@@ -429,7 +454,7 @@ export default function Clientes({
         razon_social: String(it.razon_social || '').trim(),
         rif: it.rif ? formatearRif(it.rif) : '',
         representante: String(it.representante || '').trim(),
-        telefono: String(it.telefono || '').trim(),
+        telefono: unirTelefonos('', it.telefono) || String(it.telefono || '').trim(),
         correo: String(it.correo || '').trim().toLowerCase(),
         zona: String(it.zona || '').trim(),
         direccion: String(it.direccion || '').trim(),
@@ -673,11 +698,11 @@ export default function Clientes({
 
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Teléfono
+                Teléfono(s) (separa con /)
               </label>
               <input
                 type="text"
-                placeholder="0424-0000000"
+                placeholder="0212-324-03-70 / 0424-134-40-17"
                 value={formCli.telefono}
                 onChange={(e) => setFormCli({ ...formCli, telefono: e.target.value })}
                 className={inputBase}
@@ -842,130 +867,137 @@ export default function Clientes({
                   </td>
                 </tr>
               ) : (
-                clientesFiltrados.map((c) => (
-                  <tr key={c.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 align-top">
-                    <td className="px-4 py-3">
-                      <div className="flex flex-wrap items-center gap-1.5 mb-1">
-                        <span className="font-mono text-[11px] font-bold bg-amber-500/20 text-amber-800 dark:text-amber-300 px-1.5 py-0.5 rounded">
-                          {c.codigo_interno}
-                        </span>
-                        {c.rif && (
-                          <span className="font-mono text-[11px] bg-slate-800 text-white px-1.5 py-0.5 rounded">
-                            {c.rif}
+                clientesFiltrados.map((c) => {
+                  const telefonosCli = String(c.telefono || '')
+                    .split(/\s*\/\s*/)
+                    .map((t) => t.trim())
+                    .filter(Boolean);
+
+                  return (
+                    <tr key={c.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 align-top">
+                      <td className="px-4 py-3">
+                        <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                          <span className="font-mono text-[11px] font-bold bg-amber-500/20 text-amber-800 dark:text-amber-300 px-1.5 py-0.5 rounded">
+                            {c.codigo_interno}
+                          </span>
+                          {c.rif && (
+                            <span className="font-mono text-[11px] bg-slate-800 text-white px-1.5 py-0.5 rounded">
+                              {c.rif}
+                            </span>
+                          )}
+                        </div>
+                        <p className="font-bold text-slate-800 dark:text-white">{c.razon_social}</p>
+                        {c.direccion && (
+                          <p className="text-xs text-slate-500 mt-0.5 line-clamp-2">{c.direccion}</p>
+                        )}
+                      </td>
+
+                      <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-300 space-y-1">
+                        {c.representante && (
+                          <p className="flex items-center gap-1 font-semibold">
+                            <User className="w-3.5 h-3.5 text-slate-400 shrink-0" /> {c.representante}
+                          </p>
+                        )}
+                        {telefonosCli.map((tel, idx) => (
+                          <p key={idx} className="flex items-center gap-1 font-mono text-[11px]">
+                            <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" /> {tel}
+                          </p>
+                        ))}
+                        {c.correo && (
+                          <p className="flex items-center gap-1">
+                            <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" /> {c.correo}
+                          </p>
+                        )}
+                        {c.zona && (
+                          <p className="flex items-center gap-1 text-indigo-600 dark:text-indigo-400 font-semibold">
+                            <MapPin className="w-3.5 h-3.5 shrink-0" /> {c.zona}
+                          </p>
+                        )}
+                      </td>
+
+                      <td className="px-4 py-3 whitespace-nowrap text-xs">
+                        {c.documento_rif_url ? (
+                          <a
+                            href={c.documento_rif_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-semibold hover:bg-indigo-100"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" /> Ver RIF
+                          </a>
+                        ) : (
+                          <span className="text-slate-400">Sin adjunto</span>
+                        )}
+                      </td>
+
+                      <td className="px-4 py-3 whitespace-nowrap text-xs space-y-1">
+                        <p>
+                          Límite: <strong>${c.limite.toFixed(2)}</strong> ({c.dias_credito_default || 0}d)
+                        </p>
+                        <p>
+                          Saldo:{' '}
+                          <strong
+                            className={
+                              c.saldoActual > 0.01
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-emerald-600 dark:text-emerald-400'
+                            }
+                          >
+                            ${c.saldoActual.toFixed(2)}
+                          </strong>
+                        </p>
+                        {c.enMoraOSinCredito && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-100 dark:bg-red-950/70 text-red-700 dark:text-red-300 font-bold text-[10px]">
+                            <Ban className="w-3 h-3" />
+                            {c.cuotasVencidas > 0 ? `${c.cuotasVencidas} vencida(s)` : 'Sin crédito'}
                           </span>
                         )}
-                      </div>
-                      <p className="font-bold text-slate-800 dark:text-white">{c.razon_social}</p>
-                      {c.direccion && (
-                        <p className="text-xs text-slate-500 mt-0.5 line-clamp-2">{c.direccion}</p>
-                      )}
-                    </td>
+                      </td>
 
-                    <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-300 space-y-1">
-                      {c.representante && (
-                        <p className="flex items-center gap-1 font-semibold">
-                          <User className="w-3.5 h-3.5 text-slate-400 shrink-0" /> {c.representante}
-                        </p>
-                      )}
-                      {c.telefono && (
-                        <p className="flex items-center gap-1">
-                          <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" /> {c.telefono}
-                        </p>
-                      )}
-                      {c.correo && (
-                        <p className="flex items-center gap-1">
-                          <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" /> {c.correo}
-                        </p>
-                      )}
-                      {c.zona && (
-                        <p className="flex items-center gap-1 text-indigo-600 dark:text-indigo-400 font-semibold">
-                          <MapPin className="w-3.5 h-3.5 shrink-0" /> {c.zona}
-                        </p>
-                      )}
-                    </td>
-
-                    <td className="px-4 py-3 whitespace-nowrap text-xs">
-                      {c.documento_rif_url ? (
-                        <a
-                          href={c.documento_rif_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-semibold hover:bg-indigo-100"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" /> Ver RIF
-                        </a>
-                      ) : (
-                        <span className="text-slate-400">Sin adjunto</span>
-                      )}
-                    </td>
-
-                    <td className="px-4 py-3 whitespace-nowrap text-xs space-y-1">
-                      <p>
-                        Límite: <strong>${c.limite.toFixed(2)}</strong> ({c.dias_credito_default || 0}d)
-                      </p>
-                      <p>
-                        Saldo:{' '}
-                        <strong
-                          className={
-                            c.saldoActual > 0.01
-                              ? 'text-rose-600 dark:text-rose-400'
-                              : 'text-emerald-600 dark:text-emerald-400'
-                          }
-                        >
-                          ${c.saldoActual.toFixed(2)}
-                        </strong>
-                      </p>
-                      {c.enMoraOSinCredito && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-100 dark:bg-red-950/70 text-red-700 dark:text-red-300 font-bold text-[10px]">
-                          <Ban className="w-3 h-3" />
-                          {c.cuotasVencidas > 0 ? `${c.cuotasVencidas} vencida(s)` : 'Sin crédito'}
-                        </span>
-                      )}
-                    </td>
-
-                    <td className="px-4 py-3 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1">
-                        {c.saldoActual > 0.01 && onIrACobranzas && (
-                          <button
-                            type="button"
-                            onClick={onIrACobranzas}
-                            className="p-1.5 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 rounded-lg cursor-pointer"
-                            title="Ir a Cobranzas"
-                          >
-                            <Wallet className="w-4 h-4" />
-                          </button>
-                        )}
-                        {esAdmin && (
-                          <>
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          {c.saldoActual > 0.01 && onIrACobranzas && (
                             <button
                               type="button"
-                              onClick={() => {
-                                setEditando({ ...c });
-                                setEditArchivoRif(null);
-                              }}
-                              className="p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
-                              title="Editar cliente"
+                              onClick={onIrACobranzas}
+                              className="p-1.5 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 rounded-lg cursor-pointer"
+                              title="Ir a Cobranzas"
                             >
-                              <Pencil className="w-4 h-4" />
+                              <Wallet className="w-4 h-4" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (confirm(`¿Desactivar a "${c.razon_social}" del directorio?`)) {
-                                  onEliminarCliente(c.id);
-                                }
-                              }}
-                              className="p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-lg cursor-pointer"
-                              title="Eliminar cliente"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                          )}
+                          {esAdmin && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditando({ ...c });
+                                  setEditArchivoRif(null);
+                                }}
+                                className="p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
+                                title="Editar cliente"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (confirm(`¿Desactivar a "${c.razon_social}" del directorio?`)) {
+                                    onEliminarCliente(c.id);
+                                  }
+                                }}
+                                className="p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 rounded-lg cursor-pointer"
+                                title="Eliminar cliente"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -1042,7 +1074,7 @@ export default function Clientes({
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                  Teléfono
+                  Teléfono(s) (separa con /)
                 </label>
                 <input
                   type="text"
@@ -1170,8 +1202,8 @@ export default function Clientes({
                     Carga Masiva de Clientes (Cualquier Archivo)
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Acepta PDF (texto o escaneado), Excel (.xlsx/.xls), CSV, Imágenes (OCR), TXT y
-                    JSON
+                    Acepta PDF (tabular o escaneado), Excel, CSV, Imágenes (OCR), TXT y JSON ·
+                    Soporta múltiples teléfonos y formato de código XX-0000
                   </p>
                 </div>
               </div>
@@ -1228,8 +1260,8 @@ export default function Clientes({
                     Arrastra tu listado de clientes en PDF, Excel, CSV, foto o texto aquí
                   </h4>
                   <p className="text-xs text-slate-500 dark:text-slate-400 max-w-lg mx-auto mt-1.5 leading-relaxed">
-                    Detecta automáticamente código interno, razón social, RIF, teléfonos, correos,
-                    zonas y direcciones para que los revises antes de importarlos.
+                    Detecta automáticamente código interno, razón social, RIF, ambos números de
+                    teléfono, zonas y direcciones completas.
                   </p>
 
                   <label className="mt-5 inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold rounded-xl shadow-sm cursor-pointer transition">
@@ -1273,7 +1305,7 @@ export default function Clientes({
               )}
 
               {resMasivo && !progresoAnalisis.activo && (
-                <div className="space-y-4">
+                <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-bold text-slate-800 dark:text-white">
@@ -1283,8 +1315,13 @@ export default function Clientes({
                         {resMasivo.detalleFormato}
                       </span>
                       <span className="px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-bold">
-                        {itemsMasivo.length} cliente(s) detectado(s)
+                        {itemsMasivo.length} cliente(s)
                       </span>
+                      {cantConDosTelefonos > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-bold">
+                          {cantConDosTelefonos} con 2+ teléfonos
+                        </span>
+                      )}
                     </div>
                     <button
                       type="button"
@@ -1298,6 +1335,42 @@ export default function Clientes({
 
                   {itemsMasivo.length > 0 && (
                     <>
+                      {/* Barra para estandarizar códigos al estilo XX-0000 (ej: AZ-0005 / CL-0127) */}
+                      <div className="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 text-xs">
+                        <span className="inline-flex items-center gap-1 font-bold text-amber-900 dark:text-amber-200">
+                          <Hash className="w-3.5 h-3.5" /> Formato de Código (XX-0000):
+                        </span>
+                        <input
+                          type="text"
+                          maxLength={4}
+                          value={prefijoCodigoMasivo}
+                          onChange={(e) =>
+                            setPrefijoCodigoMasivo(
+                              e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '')
+                            )
+                          }
+                          placeholder="CL"
+                          className="w-16 px-2 py-1 bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 rounded-lg font-mono font-bold text-center"
+                          title="Prefijo de 2 a 4 letras (ej: CL, AZ, CC)"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => aplicarFormatoCodigos(true)}
+                          className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold rounded-lg cursor-pointer"
+                          title="Convierte solo los códigos que son números (ej: 13 -> CL-0013) y conserva los que ya tienen letras (ej: AZ-0005)"
+                        >
+                          Formatear numéricos ({cantCodigosNumericos}) → {prefijoCodigoMasivo || 'CL'}-0001
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => aplicarFormatoCodigos(false)}
+                          className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white font-bold rounded-lg cursor-pointer"
+                          title="Renumera todos los clientes seleccionados en orden correlativo"
+                        >
+                          Renumerar todos ({prefijoCodigoMasivo || 'CL'}-0001…)
+                        </button>
+                      </div>
+
                       <div className="flex flex-wrap items-center gap-2 text-xs">
                         <div className="relative flex-1 min-w-[180px] max-w-xs">
                           <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
@@ -1380,160 +1453,177 @@ export default function Clientes({
                       </div>
 
                       <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-                        <div className="overflow-x-auto max-h-[42vh]">
+                        <div className="overflow-x-auto max-h-[38vh]">
                           <table className="w-full text-left text-xs">
                             <thead className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 uppercase sticky top-0 z-10">
                               <tr>
                                 <th className="px-2.5 py-2 w-8">OK</th>
-                                <th className="px-2.5 py-2 min-w-[95px]">Código</th>
-                                <th className="px-2.5 py-2 min-w-[200px]">Razón Social *</th>
-                                <th className="px-2.5 py-2 min-w-[115px]">RIF</th>
-                                <th className="px-2.5 py-2 min-w-[115px]">Teléfono</th>
-                                <th className="px-2.5 py-2 min-w-[115px]">Zona</th>
-                                <th className="px-2.5 py-2 min-w-[150px]">Dirección</th>
+                                <th className="px-2.5 py-2 min-w-[105px]">Código</th>
+                                <th className="px-2.5 py-2 min-w-[190px]">Razón Social *</th>
+                                <th className="px-2.5 py-2 min-w-[110px]">RIF</th>
+                                <th className="px-2.5 py-2 min-w-[215px]">Teléfono(s)</th>
+                                <th className="px-2.5 py-2 min-w-[105px]">Zona</th>
+                                <th className="px-2.5 py-2 min-w-[155px]">Dirección</th>
                                 <th className="px-2.5 py-2 w-24">Límite $</th>
                                 <th className="px-2.5 py-2 w-16">Días</th>
                                 <th className="px-2 py-2 w-8"></th>
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900">
-                              {itemsMasivoPagina.map((it) => (
-                                <tr
-                                  key={it._tempId}
-                                  className={
-                                    it.seleccionado
-                                      ? 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                                      : 'opacity-45'
-                                  }
-                                >
-                                  <td className="px-2.5 py-2">
-                                    <input
-                                      type="checkbox"
-                                      checked={it.seleccionado}
-                                      onChange={(e) =>
-                                        actualizarItemMasivo(
-                                          it._tempId,
-                                          'seleccionado',
-                                          e.target.checked
-                                        )
-                                      }
-                                      className="accent-indigo-600 cursor-pointer"
-                                    />
-                                  </td>
-                                  <td className="px-1.5 py-2">
-                                    <input
-                                      type="text"
-                                      value={it.codigo_interno}
-                                      onChange={(e) =>
-                                        actualizarItemMasivo(
-                                          it._tempId,
-                                          'codigo_interno',
-                                          e.target.value.toUpperCase()
-                                        )
-                                      }
-                                      className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-mono text-[11px]"
-                                    />
-                                  </td>
-                                  <td className="px-1.5 py-2">
-                                    <input
-                                      type="text"
-                                      value={it.razon_social}
-                                      onChange={(e) =>
-                                        actualizarItemMasivo(
-                                          it._tempId,
-                                          'razon_social',
-                                          e.target.value
-                                        )
-                                      }
-                                      className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
-                                    />
-                                  </td>
-                                  <td className="px-1.5 py-2">
-                                    <input
-                                      type="text"
-                                      value={it.rif}
-                                      onChange={(e) =>
-                                        actualizarItemMasivo(it._tempId, 'rif', e.target.value)
-                                      }
-                                      className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-mono text-[11px]"
-                                    />
-                                  </td>
-                                  <td className="px-1.5 py-2">
-                                    <input
-                                      type="text"
-                                      value={it.telefono}
-                                      onChange={(e) =>
-                                        actualizarItemMasivo(it._tempId, 'telefono', e.target.value)
-                                      }
-                                      className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
-                                    />
-                                  </td>
-                                  <td className="px-1.5 py-2">
-                                    <input
-                                      type="text"
-                                      value={it.zona}
-                                      onChange={(e) =>
-                                        actualizarItemMasivo(it._tempId, 'zona', e.target.value)
-                                      }
-                                      className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
-                                    />
-                                  </td>
-                                  <td className="px-1.5 py-2">
-                                    <input
-                                      type="text"
-                                      value={it.direccion}
-                                      onChange={(e) =>
-                                        actualizarItemMasivo(
-                                          it._tempId,
-                                          'direccion',
-                                          e.target.value
-                                        )
-                                      }
-                                      className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
-                                    />
-                                  </td>
-                                  <td className="px-1.5 py-2">
-                                    <input
-                                      type="number"
-                                      min="0"
-                                      step="0.01"
-                                      value={it.limite_credito}
-                                      onChange={(e) =>
-                                        actualizarItemMasivo(
-                                          it._tempId,
-                                          'limite_credito',
-                                          parseFloat(e.target.value) || 0
-                                        )
-                                      }
-                                      className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
-                                    />
-                                  </td>
-                                  <td className="px-1.5 py-2">
-                                    <input
-                                      type="number"
-                                      min="0"
-                                      value={it.dias_credito_default}
-                                      onChange={(e) =>
-                                        actualizarItemMasivo(
-                                          it._tempId,
-                                          'dias_credito_default',
-                                          parseInt(e.target.value, 10) || 0
-                                        )
-                                      }
-                                      className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
-                                    />
-                                  </td>
-                                  <td className="px-1.5 py-2 text-right">
-                                    <button
-                                      type="button"
-                                      onClick={() => eliminarItemMasivo(it._tempId)}
-                                      className="p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 rounded cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
-                                  </td>
-                                </tr>
-                              ))}
+                              {itemsMasivoPagina.map((it) => {
+                                const numTels = contarTelefonos(it.telefono);
+                                return (
+                                  <tr
+                                    key={it._tempId}
+                                    className={
+                                      it.seleccionado
+                                        ? 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                                        : 'opacity-45'
+                                    }
+                                  >
+                                    <td className="px-2.5 py-2">
+                                      <input
+                                        type="checkbox"
+                                        checked={it.seleccionado}
+                                        onChange={(e) =>
+                                          actualizarItemMasivo(
+                                            it._tempId,
+                                            'seleccionado',
+                                            e.target.checked
+                                          )
+                                        }
+                                        className="accent-indigo-600 cursor-pointer"
+                                      />
+                                    </td>
+                                    <td className="px-1.5 py-2">
+                                      <input
+                                        type="text"
+                                        value={it.codigo_interno}
+                                        onChange={(e) =>
+                                          actualizarItemMasivo(
+                                            it._tempId,
+                                            'codigo_interno',
+                                            e.target.value.toUpperCase()
+                                          )
+                                        }
+                                        className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-mono text-[11px] font-bold"
+                                      />
+                                    </td>
+                                    <td className="px-1.5 py-2">
+                                      <input
+                                        type="text"
+                                        value={it.razon_social}
+                                        onChange={(e) =>
+                                          actualizarItemMasivo(
+                                            it._tempId,
+                                            'razon_social',
+                                            e.target.value
+                                          )
+                                        }
+                                        className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
+                                      />
+                                    </td>
+                                    <td className="px-1.5 py-2">
+                                      <input
+                                        type="text"
+                                        value={it.rif}
+                                        onChange={(e) =>
+                                          actualizarItemMasivo(it._tempId, 'rif', e.target.value)
+                                        }
+                                        className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-mono text-[11px]"
+                                      />
+                                    </td>
+                                    <td className="px-1.5 py-2">
+                                      <div className="flex items-center gap-1">
+                                        <input
+                                          type="text"
+                                          value={it.telefono}
+                                          onChange={(e) =>
+                                            actualizarItemMasivo(
+                                              it._tempId,
+                                              'telefono',
+                                              e.target.value
+                                            )
+                                          }
+                                          className="flex-1 min-w-0 px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-mono text-[11px]"
+                                        />
+                                        {numTels >= 2 && (
+                                          <span
+                                            title={`${numTels} teléfonos detectados`}
+                                            className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-bold text-[10px] shrink-0"
+                                          >
+                                            {numTels}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </td>
+                                    <td className="px-1.5 py-2">
+                                      <input
+                                        type="text"
+                                        value={it.zona}
+                                        onChange={(e) =>
+                                          actualizarItemMasivo(it._tempId, 'zona', e.target.value)
+                                        }
+                                        className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
+                                      />
+                                    </td>
+                                    <td className="px-1.5 py-2">
+                                      <input
+                                        type="text"
+                                        value={it.direccion}
+                                        onChange={(e) =>
+                                          actualizarItemMasivo(
+                                            it._tempId,
+                                            'direccion',
+                                            e.target.value
+                                          )
+                                        }
+                                        className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
+                                      />
+                                    </td>
+                                    <td className="px-1.5 py-2">
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        step="0.01"
+                                        value={it.limite_credito}
+                                        onChange={(e) =>
+                                          actualizarItemMasivo(
+                                            it._tempId,
+                                            'limite_credito',
+                                            parseFloat(e.target.value) || 0
+                                          )
+                                        }
+                                        className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
+                                      />
+                                    </td>
+                                    <td className="px-1.5 py-2">
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        value={it.dias_credito_default}
+                                        onChange={(e) =>
+                                          actualizarItemMasivo(
+                                            it._tempId,
+                                            'dias_credito_default',
+                                            parseInt(e.target.value, 10) || 0
+                                          )
+                                        }
+                                        className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
+                                      />
+                                    </td>
+                                    <td className="px-1.5 py-2 text-right">
+                                      <button
+                                        type="button"
+                                        onClick={() => eliminarItemMasivo(it._tempId)}
+                                        className="p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 rounded cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
                             </tbody>
                           </table>
                         </div>

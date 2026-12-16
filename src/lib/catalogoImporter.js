@@ -115,7 +115,6 @@ function escaparRegex(str) {
   return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// Detecta pares de precios tipo "56,65 80,92", "12,6 18", "0,26 0,36", "14 20", "63 90"
 function extraerParPreciosDeTexto(texto, precioConocido = 0) {
   const s = String(texto || '');
   const regexPar = /\b(\d{1,4}(?:[.,]\d{1,2})?)\s+(\d{1,4}(?:[.,]\d{1,2})?)\b/g;
@@ -127,7 +126,6 @@ function extraerParPreciosDeTexto(texto, precioConocido = 0) {
     const n1 = limpiarNumero(raw1);
     const n2 = limpiarNumero(raw2);
     if (n1 <= 0 || n2 <= 0 || n2 >= 10000) continue;
-    // Evitar confundir años (ej: 1998 2004)
     if (n1 >= 1970 && n1 <= 2035 && n2 >= 1970 && n2 <= 2035) continue;
 
     const tieneDecimal = /[.,]/.test(raw1) || /[.,]/.test(raw2);
@@ -148,18 +146,15 @@ function extraerParPreciosDeTexto(texto, precioConocido = 0) {
   return null;
 }
 
-// Limpia una referencia OEM quitando precios pegados y basura numérica
 function limpiarReferenciaOem(refCruda, codigoInterno = '') {
   let r = String(refCruda || '').replace(/\s+/g, ' ').trim().toUpperCase();
   if (!r) return '';
 
-  // Quitar par de precios si se coló al final o en toda la referencia
   const par = extraerParPreciosDeTexto(r);
   if (par) {
     r = r.replace(par.fragmento, ' ').replace(/\s+/g, ' ').trim();
   }
 
-  // Quitar pares de ceros o precios sueltos ("0 0", "00", "0,26 0,36")
   r = r
     .replace(/\b\d{1,4},\d{1,2}\b/g, ' ')
     .replace(/\b0+\s+0+\b/g, ' ')
@@ -167,7 +162,6 @@ function limpiarReferenciaOem(refCruda, codigoInterno = '') {
     .replace(/\s+/g, ' ')
     .trim();
 
-  // Si quedaron varios tokens separados por espacio, tomar solo el token tipo código OEM
   if (r.includes(' ')) {
     const tokens = r.split(' ').filter(Boolean);
     const mejorToken =
@@ -178,7 +172,6 @@ function limpiarReferenciaOem(refCruda, codigoInterno = '') {
     r = mejorToken || '';
   }
 
-  // Descartar basura corta solo numérica (ej: "00", "009", "015", "12")
   if (/^\d{1,4}$/.test(r)) return '';
   if (/^0+$/.test(r)) return '';
   if (codigoInterno && r === normalizarCodigoClave(codigoInterno)) return '';
@@ -186,7 +179,6 @@ function limpiarReferenciaOem(refCruda, codigoInterno = '') {
   return r;
 }
 
-// Evalúa qué tan real/completo es un nombre de producto (descarta "00-10", "/SILVERADO", "0,26 0,36", "009")
 export function puntajeCalidadNombre(nombre, codigo = '', referencia = '') {
   const n = String(nombre || '').trim();
   if (!n) return -100;
@@ -206,7 +198,6 @@ export function puntajeCalidadNombre(nombre, codigo = '', referencia = '') {
   return score;
 }
 
-// Limpia un producto completo (nombre, referencia, precio, marca) eliminando ruido de PDFs
 export function limpiarProductoExtraido(prod) {
   let codigo = String(prod.codigo_interno || '').trim().toUpperCase();
   let marca = String(prod.marca || '').trim();
@@ -214,7 +205,6 @@ export function limpiarProductoExtraido(prod) {
   let refCruda = String(prod.referencia || '').trim().toUpperCase();
   let nombre = String(prod.nombre || '').replace(/\s+/g, ' ').trim();
 
-  // 1. Recuperar precio si venía pegado en referencia o nombre
   const parEnRef = extraerParPreciosDeTexto(refCruda, precio);
   if (parEnRef) {
     if (precio <= 0) precio = parEnRef.precioLista;
@@ -227,10 +217,8 @@ export function limpiarProductoExtraido(prod) {
     nombre = nombre.replace(parEnNombre.fragmento, ' ').replace(/\s+/g, ' ').trim();
   }
 
-  // 2. Limpiar referencia OEM
   const referencia = limpiarReferenciaOem(refCruda, codigo);
 
-  // 3. Limpiar nombre
   if (codigo && !/^PDF-P\d+/i.test(codigo)) {
     const rxCod = new RegExp(`^${escaparRegex(codigo)}\\s*[-:/]?\\s*`, 'i');
     nombre = nombre.replace(rxCod, '').trim();
@@ -242,37 +230,31 @@ export function limpiarProductoExtraido(prod) {
     if (sinRef.length >= 4) nombre = sinRef;
   }
 
-  // Quitar otro par de precios si hubiera quedado uno residual
   const par2 = extraerParPreciosDeTexto(nombre, precio);
   if (par2) {
     const sinPar2 = nombre.replace(par2.fragmento, ' ').replace(/\s+/g, ' ').trim();
     if (sinPar2.length >= 3) nombre = sinPar2;
   }
 
-  // Quitar precios sueltos con coma (ej: "12,6", "0,26") y ceros sueltos ("0 0")
   nombre = nombre
     .replace(/\b\d{1,4},\d{1,2}\b/g, ' ')
     .replace(/\b0+\s+0+\b/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
-  // Quitar número corto suelto al inicio seguido de texto (ej: "12 PASTILLAS..." -> "PASTILLAS...")
   const mNumIni = nombre.match(/^\d{1,3}\s+([A-Za-zÁÉÍÓÚÑ]{3,}.*)$/);
   if (mNumIni) {
     nombre = mNumIni[1].trim();
   }
 
-  // Quitar marca repetida al inicio del nombre (ya se muestra como etiqueta)
   if (marca && marca.length >= 2) {
     const rxMarca = new RegExp(`^${escaparRegex(marca)}\\s+`, 'i');
     const sinMarca = nombre.replace(rxMarca, '').trim();
     if (sinMarca.length >= 5) nombre = sinMarca;
   }
 
-  // Quitar signos iniciales basura (=, /, -, :)
   nombre = nombre.replace(/^[=/\\|:;.,\-–—]+\s*/, '').replace(/\s+/g, ' ').trim();
 
-  // Limpiar marcas de 1 sola letra basura (ej: "O")
   if (marca.length === 1 && !/^[A-Z]$/.test(marca)) marca = '';
   if (/^[0-9O]$/i.test(marca)) marca = '';
 
@@ -286,7 +268,6 @@ export function limpiarProductoExtraido(prod) {
   };
 }
 
-// Filtra filas basura (ej: "009", "010", "015", "00", "0 0", "213" sin datos reales)
 export function esProductoValido(prod) {
   if (!prod) return false;
   const cod = String(prod.codigo_interno || '').trim();
@@ -299,7 +280,6 @@ export function esProductoValido(prod) {
   const esCodSoloDigitosCorto = /^\d{1,4}$/.test(cod);
   const esNomSoloNumerosOSignos = /^[\d\s.,/=-]+$/.test(nom);
 
-  // Descartar códigos tipo "003", "009", "010", "012", "015", "016", "017", "213" sin producto real
   if (esCodSoloDigitosCorto && !tieneFoto && letrasNombre < 3) return false;
   if (esNomSoloNumerosOSignos && !tieneFoto && precio <= 0 && stock <= 0) return false;
   if (!nom && !cod && !tieneFoto) return false;
@@ -436,8 +416,7 @@ export function autoDetectarMapeo(encabezados) {
 }
 
 // ============================================================================
-// FUSIÓN DE MÚLTIPLES ARCHIVOS (EJ: PDF 1 FOTOS/PRECIOS + PDF 2 STOCK/LISTA)
-// Y CRUCE AUTOMÁTICO CONTRA EL INVENTARIO EXISTENTE EN SUPABASE
+// FUSIÓN DE MÚLTIPLES ARCHIVOS Y CRUCE CONTRA INVENTARIO EXISTENTE
 // ============================================================================
 export function fusionarLotesProductos(listaBase = [], listaNueva = []) {
   const resultado = (listaBase || []).map((it) => limpiarProductoExtraido(it));
@@ -483,7 +462,6 @@ export function fusionarLotesProductos(listaBase = [], listaNueva = []) {
       const actual = resultado[matchIdx];
       const nuevoTraeStock = Boolean(nuevo.stockDetectado) || Number(nuevo.stock || 0) > 0;
 
-      // Elegir siempre el nombre de mayor calidad (evita que "00-10" o "/SILVERADO" ganen al nombre real)
       const scoreActual = puntajeCalidadNombre(actual.nombre, actual.codigo_interno, actual.referencia);
       const scoreNuevo = puntajeCalidadNombre(nuevo.nombre, nuevo.codigo_interno, nuevo.referencia);
       const mejorNombre = scoreNuevo > scoreActual ? nuevo.nombre : actual.nombre;
@@ -903,7 +881,7 @@ export function construirProductosDesdeFilas(filasCrudas, mapeo, categoriasDispo
 }
 
 // ============================================================================
-// PDF: CIERRE SEGURO, INSPECCIÓN, TABLAS CON BARRERAS + TARJETAS POR BANDAS
+// PDF: EXTRACCIÓN NATIVA DE IMÁGENES EN CALIDAD ORIGINAL + RESPALDO HD 3.0x
 // ============================================================================
 async function cerrarPdfSeguro(pdf, loadingTask) {
   try {
@@ -970,17 +948,132 @@ function esImagenEnBlanco(ctx, w, h) {
   }
 }
 
-async function recortarCajaDeCanvas(offCanvas, box, nombreArchivo) {
-  const sx = Math.max(0, Math.floor(box.minX));
-  const sy = Math.max(0, Math.floor(box.minY));
-  const ex = Math.min(offCanvas.width, Math.ceil(box.maxX));
-  const ey = Math.min(offCanvas.height, Math.ceil(box.maxY));
+function obtenerObjetoImagenPdf(pagina, imgName) {
+  if (!imgName || typeof imgName !== 'string') return null;
+  try {
+    const principal = imgName.startsWith('g_') ? pagina.commonObjs : pagina.objs;
+    if (principal && typeof principal.has === 'function' && principal.has(imgName)) {
+      return principal.get(imgName);
+    }
+    const secundario = imgName.startsWith('g_') ? pagina.objs : pagina.commonObjs;
+    if (secundario && typeof secundario.has === 'function' && secundario.has(imgName)) {
+      return secundario.get(imgName);
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+// Extrae la imagen original incrustada en el PDF sin pasar por recorte de baja resolución
+async function extraerImagenNativaPdf(pagina, caja, nombreArchivo) {
+  if (caja.rotada || caja.volteada) return null;
+
+  const imgObj = caja.inlineImg || obtenerObjetoImagenPdf(pagina, caja.imgName);
+  if (!imgObj) return null;
+
+  const fuenteDirecta =
+    imgObj.bitmap ||
+    (typeof ImageBitmap !== 'undefined' && imgObj instanceof ImageBitmap ? imgObj : null) ||
+    (typeof HTMLImageElement !== 'undefined' && imgObj instanceof HTMLImageElement ? imgObj : null) ||
+    (typeof HTMLCanvasElement !== 'undefined' && imgObj instanceof HTMLCanvasElement ? imgObj : null);
+
+  const srcW = fuenteDirecta?.width || imgObj.width || 0;
+  const srcH = fuenteDirecta?.height || imgObj.height || 0;
+
+  if (srcW < 36 || srcH < 36) return null;
+
+  // Verificar que la relación de aspecto coincida con la caja dibujada en la página
+  const ratioNat = srcW / srcH;
+  const ratioBox = caja.w / caja.h;
+  if (ratioNat / ratioBox > 2.2 || ratioBox / ratioNat > 2.2) return null;
+
+  // Conservar 100% de la resolución nativa del PDF (solo limitar imágenes gigantes a 1200px)
+  const escala = Math.min(1, 1200 / Math.max(srcW, srcH));
+  const tw = Math.max(32, Math.round(srcW * escala));
+  const th = Math.max(32, Math.round(srcH * escala));
+
+  const tempCanvas = document.createElement('canvas');
+  tempCanvas.width = tw;
+  tempCanvas.height = th;
+  const ctx = tempCanvas.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, tw, th);
+
+  let rawCanvas = null;
+
+  try {
+    if (fuenteDirecta) {
+      ctx.drawImage(fuenteDirecta, 0, 0, tw, th);
+    } else if (imgObj.data && imgObj.data.length > 0) {
+      const totalPx = srcW * srcH;
+      const src = imgObj.data;
+      rawCanvas = document.createElement('canvas');
+      rawCanvas.width = srcW;
+      rawCanvas.height = srcH;
+      const rawCtx = rawCanvas.getContext('2d');
+      const imageData = rawCtx.createImageData(srcW, srcH);
+      const dst = imageData.data;
+
+      if (src.length === totalPx * 4) {
+        dst.set(src);
+      } else if (src.length === totalPx * 3) {
+        for (let s = 0, d = 0; s < src.length; s += 3, d += 4) {
+          dst[d] = src[s];
+          dst[d + 1] = src[s + 1];
+          dst[d + 2] = src[s + 2];
+          dst[d + 3] = 255;
+        }
+      } else if (src.length === totalPx) {
+        for (let s = 0, d = 0; s < src.length; s += 1, d += 4) {
+          const v = src[s];
+          dst[d] = v;
+          dst[d + 1] = v;
+          dst[d + 2] = v;
+          dst[d + 3] = 255;
+        }
+      } else {
+        return null;
+      }
+
+      rawCtx.putImageData(imageData, 0, 0);
+      ctx.drawImage(rawCanvas, 0, 0, tw, th);
+    } else {
+      return null;
+    }
+
+    if (esImagenEnBlanco(ctx, tw, th)) return null;
+
+    const blob = await new Promise((resolve) => tempCanvas.toBlob(resolve, 'image/jpeg', 0.94));
+    if (!blob || blob.size < 900) return null;
+
+    const file = new File([blob], nombreArchivo, { type: 'image/jpeg' });
+    return { file, previewUrl: URL.createObjectURL(file) };
+  } catch {
+    return null;
+  } finally {
+    tempCanvas.width = 0;
+    tempCanvas.height = 0;
+    if (rawCanvas) {
+      rawCanvas.width = 0;
+      rawCanvas.height = 0;
+    }
+  }
+}
+
+async function recortarCajaDeCanvas(offCanvas, box, nombreArchivo, factorEscala = 1) {
+  const sx = Math.max(0, Math.floor(box.minX * factorEscala));
+  const sy = Math.max(0, Math.floor(box.minY * factorEscala));
+  const ex = Math.min(offCanvas.width, Math.ceil(box.maxX * factorEscala));
+  const ey = Math.min(offCanvas.height, Math.ceil(box.maxY * factorEscala));
   const sw = ex - sx;
   const sh = ey - sy;
 
   if (sw < 28 || sh < 28) return null;
 
-  const escala = Math.min(1, 640 / Math.max(sw, sh));
+  const escala = Math.min(1, 1200 / Math.max(sw, sh));
   const tw = Math.max(24, Math.round(sw * escala));
   const th = Math.max(24, Math.round(sh * escala));
 
@@ -988,6 +1081,8 @@ async function recortarCajaDeCanvas(offCanvas, box, nombreArchivo) {
   tempCanvas.width = tw;
   tempCanvas.height = th;
   const ctx = tempCanvas.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, tw, th);
   ctx.drawImage(offCanvas, sx, sy, sw, sh, 0, 0, tw, th);
@@ -998,7 +1093,7 @@ async function recortarCajaDeCanvas(offCanvas, box, nombreArchivo) {
     return null;
   }
 
-  const blob = await new Promise((resolve) => tempCanvas.toBlob(resolve, 'image/jpeg', 0.88));
+  const blob = await new Promise((resolve) => tempCanvas.toBlob(resolve, 'image/jpeg', 0.94));
   tempCanvas.width = 0;
   tempCanvas.height = 0;
 
@@ -1071,6 +1166,9 @@ async function detectarCajasImagenPaginaPdf(pagina, viewport) {
       const ratio = w / h;
       if (ratio > 5.5 || ratio < 1 / 5.5) continue;
 
+      const rotada = Math.abs(matCanvas[1]) > 0.05 || Math.abs(matCanvas[2]) > 0.05;
+      const volteada = matCanvas[0] < 0 || matCanvas[3] > 0;
+
       const nuevaCaja = {
         minX,
         maxX,
@@ -1080,6 +1178,13 @@ async function detectarCajasImagenPaginaPdf(pagina, viewport) {
         h,
         xCenter: (minX + maxX) / 2,
         yCenter: (minY + maxY) / 2,
+        imgName: typeof args?.[0] === 'string' ? args[0] : null,
+        inlineImg:
+          fn === OPS.paintInlineImageXObject && args?.[0] && typeof args[0] === 'object'
+            ? args[0]
+            : null,
+        rotada,
+        volteada,
       };
 
       const duplicada = cajas.find((c) => calcularSolapamiento(c, nuevaCaja) > 0.65);
@@ -1123,12 +1228,10 @@ function esLayoutCuadricula(imagenes) {
   return paresEnMismaFila >= 1;
 }
 
-// Asigna cada texto a su tarjeta exacta usando bandas por fila de imágenes y divisiones X por columna
 function asignarTextosATarjetasCuadricula(imagenesPag, itemsTexto, viewport) {
   const textosPorTarjeta = imagenesPag.map(() => []);
   if (imagenesPag.length === 0) return textosPorTarjeta;
 
-  // 1. Agrupar imágenes en filas visuales
   const filasImg = [];
   imagenesPag.forEach((img, origIdx) => {
     const filaMatch = filasImg.find(
@@ -1154,7 +1257,6 @@ function asignarTextosATarjetasCuadricula(imagenesPag, itemsTexto, viewport) {
 
   const margenArribaPrimera = 32;
 
-  // 2. Definir límites verticales [top, bottom] para cada fila de tarjetas
   const bandas = filasImg.map((f, rIdx) => {
     const prev = rIdx > 0 ? filasImg[rIdx - 1] : null;
     const next = rIdx < filasImg.length - 1 ? filasImg[rIdx + 1] : null;
@@ -1170,7 +1272,6 @@ function asignarTextosATarjetasCuadricula(imagenesPag, itemsTexto, viewport) {
     return { top, bottom, cards: f.cards };
   });
 
-  // 3. Asignar cada item de texto a la banda vertical y columna horizontal correspondiente
   for (const it of itemsTexto) {
     if (it.y > viewport.height * 0.95 && /^\d{1,4}$/.test(it.str)) continue;
 
@@ -1308,7 +1409,6 @@ function detectarTablaInventarioPdf(filas) {
       } else if (key === 'ignorar') {
         key = `ignorar_${columnas.length}`;
       } else if (!key && columnas.length > 0 && tok.str.length >= 2) {
-        // Barrera de columna desconocida para que no se mezcle con la columna vecina
         key = `extra_${columnas.length}`;
       }
 
@@ -1338,7 +1438,6 @@ function detectarTablaInventarioPdf(filas) {
   return null;
 }
 
-// Asigna un item a su columna respetando alineación a la derecha en columnas de Precio y Stock
 function asignarItemColumnaProd(item, columnas) {
   const itemX = item.x;
   const itemMid = item.x + item.w * 0.5;
@@ -1515,9 +1614,12 @@ export async function analizarCatalogoPdf(
         });
       }
 
+      const ESCALA_BASE = 1.5;
+      const ESCALA_HD = 3.0;
       const pagina = await pdf.getPage(p);
-      const viewport = pagina.getViewport({ scale: 2.0 });
+      const viewport = pagina.getViewport({ scale: ESCALA_BASE });
       let offCanvas = null;
+      let hdCanvas = null;
 
       try {
         const [textContent, cajasImagen] = await Promise.all([
@@ -1527,27 +1629,59 @@ export async function analizarCatalogoPdf(
 
         const imagenesPag = [];
         if (cajasImagen.length > 0) {
+          // Render rápido para que PDF.js decodifique los objetos de imagen originales en pagina.objs
           offCanvas = document.createElement('canvas');
           offCanvas.width = Math.max(1, Math.floor(viewport.width));
           offCanvas.height = Math.max(1, Math.floor(viewport.height));
           const offCtx = offCanvas.getContext('2d', { willReadFrequently: true });
           await pagina.render({ canvasContext: offCtx, viewport }).promise;
 
+          const cajasFallback = [];
+
           for (let idx = 0; idx < cajasImagen.length; idx++) {
             const caja = cajasImagen[idx];
-            const recorte = await recortarCajaDeCanvas(
-              offCanvas,
-              caja,
-              `pdf_p${p}_img_${idx + 1}.jpg`
-            );
-            if (recorte) {
+            const nombreFoto = `pdf_p${p}_img_${idx + 1}.jpg`;
+            const nativa = await extraerImagenNativaPdf(pagina, caja, nombreFoto);
+            if (nativa) {
               imagenesPag.push({
                 ...caja,
-                ...recorte,
+                ...nativa,
                 usada: false,
               });
+            } else {
+              cajasFallback.push({ caja, nombreFoto });
             }
           }
+
+          // Si alguna imagen vino rotada o con máscara y no pudo extraerse nativa, recortarla en HD (3.0x)
+          if (cajasFallback.length > 0) {
+            const vpHd = pagina.getViewport({ scale: ESCALA_HD });
+            hdCanvas = document.createElement('canvas');
+            hdCanvas.width = Math.max(1, Math.floor(vpHd.width));
+            hdCanvas.height = Math.max(1, Math.floor(vpHd.height));
+            const hdCtx = hdCanvas.getContext('2d', { willReadFrequently: true });
+            await pagina.render({ canvasContext: hdCtx, viewport: vpHd }).promise;
+
+            const factor = ESCALA_HD / ESCALA_BASE;
+            for (const { caja, nombreFoto } of cajasFallback) {
+              const recorte = await recortarCajaDeCanvas(hdCanvas, caja, nombreFoto, factor);
+              if (recorte) {
+                imagenesPag.push({
+                  ...caja,
+                  ...recorte,
+                  usada: false,
+                });
+              }
+            }
+          }
+
+          imagenesPag.sort((a, b) => {
+            if (Math.abs(a.yCenter - b.yCenter) > Math.min(a.h, b.h) * 0.45) {
+              return a.yCenter - b.yCenter;
+            }
+            return a.xCenter - b.xCenter;
+          });
+
           totalImagenes += imagenesPag.length;
         }
 
@@ -1852,6 +1986,10 @@ export async function analizarCatalogoPdf(
         if (offCanvas) {
           offCanvas.width = 0;
           offCanvas.height = 0;
+        }
+        if (hdCanvas) {
+          hdCanvas.width = 0;
+          hdCanvas.height = 0;
         }
         if (pagina && typeof pagina.cleanup === 'function') {
           pagina.cleanup();

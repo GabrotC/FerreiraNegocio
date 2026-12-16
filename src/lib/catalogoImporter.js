@@ -111,6 +111,202 @@ export function limpiarNumero(val) {
   return isNaN(n) ? 0 : n;
 }
 
+function escaparRegex(str) {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// Detecta pares de precios tipo "56,65 80,92", "12,6 18", "0,26 0,36", "14 20", "63 90"
+function extraerParPreciosDeTexto(texto, precioConocido = 0) {
+  const s = String(texto || '');
+  const regexPar = /\b(\d{1,4}(?:[.,]\d{1,2})?)\s+(\d{1,4}(?:[.,]\d{1,2})?)\b/g;
+  let match;
+
+  while ((match = regexPar.exec(s)) !== null) {
+    const raw1 = match[1];
+    const raw2 = match[2];
+    const n1 = limpiarNumero(raw1);
+    const n2 = limpiarNumero(raw2);
+    if (n1 <= 0 || n2 <= 0 || n2 >= 10000) continue;
+    // Evitar confundir años (ej: 1998 2004)
+    if (n1 >= 1970 && n1 <= 2035 && n2 >= 1970 && n2 <= 2035) continue;
+
+    const tieneDecimal = /[.,]/.test(raw1) || /[.,]/.test(raw2);
+    const ratio = n1 / n2;
+    const esDescuentoTipico = n2 > n1 && ratio >= 0.52 && ratio <= 0.88;
+    const coincidePrecio =
+      precioConocido > 0 && (Math.abs(n2 - precioConocido) < 0.05 || Math.abs(n1 - precioConocido) < 0.05);
+
+    if (esDescuentoTipico && (tieneDecimal || coincidePrecio || n2 >= 1)) {
+      return {
+        precioLista: Math.max(n1, n2),
+        precioDescuento: Math.min(n1, n2),
+        fragmento: match[0],
+      };
+    }
+  }
+  return null;
+}
+
+// Limpia una referencia OEM quitando precios pegados y basura numérica
+function limpiarReferenciaOem(refCruda, codigoInterno = '') {
+  let r = String(refCruda || '').replace(/\s+/g, ' ').trim().toUpperCase();
+  if (!r) return '';
+
+  // Quitar par de precios si se coló al final o en toda la referencia
+  const par = extraerParPreciosDeTexto(r);
+  if (par) {
+    r = r.replace(par.fragmento, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  // Quitar pares de ceros o precios sueltos ("0 0", "00", "0,26 0,36")
+  r = r
+    .replace(/\b\d{1,4},\d{1,2}\b/g, ' ')
+    .replace(/\b0+\s+0+\b/g, ' ')
+    .replace(/^[=/\\|:;.,\-–—]+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Si quedaron varios tokens separados por espacio, tomar solo el token tipo código OEM
+  if (r.includes(' ')) {
+    const tokens = r.split(' ').filter(Boolean);
+    const mejorToken =
+      tokens.find((t) => /[A-Z0-9]{2,}-[A-Z0-9]{2,}/.test(t)) ||
+      tokens.find((t) => /[A-Z]/.test(t) && /\d/.test(t) && t.length >= 4) ||
+      tokens.find((t) => /^\d{5,12}$/.test(t)) ||
+      tokens[0];
+    r = mejorToken || '';
+  }
+
+  // Descartar basura corta solo numérica (ej: "00", "009", "015", "12")
+  if (/^\d{1,4}$/.test(r)) return '';
+  if (/^0+$/.test(r)) return '';
+  if (codigoInterno && r === normalizarCodigoClave(codigoInterno)) return '';
+
+  return r;
+}
+
+// Evalúa qué tan real/completo es un nombre de producto (descarta "00-10", "/SILVERADO", "0,26 0,36", "009")
+export function puntajeCalidadNombre(nombre, codigo = '', referencia = '') {
+  const n = String(nombre || '').trim();
+  if (!n) return -100;
+  if (/^Producto P[áa]g/i.test(n)) return -80;
+
+  const letras = (n.match(/[a-zA-ZáéíóúñÁÉÍÓÚÑ]/g) || []).length;
+  const palabrasReales = (n.match(/[a-zA-ZáéíóúñÁÉÍÓÚÑ]{3,}/g) || []).length;
+
+  if (letras < 3) return -60;
+  if (/^[\d\s.,/-]+$/.test(n)) return -70;
+  if (codigo && normalizarCodigoClave(n) === normalizarCodigoClave(codigo)) return -50;
+  if (referencia && normalizarCodigoClave(n) === normalizarCodigoClave(referencia)) return -45;
+
+  let score = palabrasReales * 14 + Math.min(letras, 45);
+  if (/^[=/\\-]/.test(n)) score -= 25;
+  if (/\d+,\d+\s+\d+/.test(n)) score -= 20;
+  return score;
+}
+
+// Limpia un producto completo (nombre, referencia, precio, marca) eliminando ruido de PDFs
+export function limpiarProductoExtraido(prod) {
+  let codigo = String(prod.codigo_interno || '').trim().toUpperCase();
+  let marca = String(prod.marca || '').trim();
+  let precio = Math.max(0, Number(prod.precio || 0));
+  let refCruda = String(prod.referencia || '').trim().toUpperCase();
+  let nombre = String(prod.nombre || '').replace(/\s+/g, ' ').trim();
+
+  // 1. Recuperar precio si venía pegado en referencia o nombre
+  const parEnRef = extraerParPreciosDeTexto(refCruda, precio);
+  if (parEnRef) {
+    if (precio <= 0) precio = parEnRef.precioLista;
+    refCruda = refCruda.replace(parEnRef.fragmento, ' ').trim();
+  }
+
+  const parEnNombre = extraerParPreciosDeTexto(nombre, precio);
+  if (parEnNombre) {
+    if (precio <= 0) precio = parEnNombre.precioLista;
+    nombre = nombre.replace(parEnNombre.fragmento, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  // 2. Limpiar referencia OEM
+  const referencia = limpiarReferenciaOem(refCruda, codigo);
+
+  // 3. Limpiar nombre
+  if (codigo && !/^PDF-P\d+/i.test(codigo)) {
+    const rxCod = new RegExp(`^${escaparRegex(codigo)}\\s*[-:/]?\\s*`, 'i');
+    nombre = nombre.replace(rxCod, '').trim();
+  }
+
+  if (referencia && referencia.length >= 4) {
+    const rxRef = new RegExp(`^=?${escaparRegex(referencia)}\\s*[-:/]?\\s*`, 'i');
+    const sinRef = nombre.replace(rxRef, '').trim();
+    if (sinRef.length >= 4) nombre = sinRef;
+  }
+
+  // Quitar otro par de precios si hubiera quedado uno residual
+  const par2 = extraerParPreciosDeTexto(nombre, precio);
+  if (par2) {
+    const sinPar2 = nombre.replace(par2.fragmento, ' ').replace(/\s+/g, ' ').trim();
+    if (sinPar2.length >= 3) nombre = sinPar2;
+  }
+
+  // Quitar precios sueltos con coma (ej: "12,6", "0,26") y ceros sueltos ("0 0")
+  nombre = nombre
+    .replace(/\b\d{1,4},\d{1,2}\b/g, ' ')
+    .replace(/\b0+\s+0+\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Quitar número corto suelto al inicio seguido de texto (ej: "12 PASTILLAS..." -> "PASTILLAS...")
+  const mNumIni = nombre.match(/^\d{1,3}\s+([A-Za-zÁÉÍÓÚÑ]{3,}.*)$/);
+  if (mNumIni) {
+    nombre = mNumIni[1].trim();
+  }
+
+  // Quitar marca repetida al inicio del nombre (ya se muestra como etiqueta)
+  if (marca && marca.length >= 2) {
+    const rxMarca = new RegExp(`^${escaparRegex(marca)}\\s+`, 'i');
+    const sinMarca = nombre.replace(rxMarca, '').trim();
+    if (sinMarca.length >= 5) nombre = sinMarca;
+  }
+
+  // Quitar signos iniciales basura (=, /, -, :)
+  nombre = nombre.replace(/^[=/\\|:;.,\-–—]+\s*/, '').replace(/\s+/g, ' ').trim();
+
+  // Limpiar marcas de 1 sola letra basura (ej: "O")
+  if (marca.length === 1 && !/^[A-Z]$/.test(marca)) marca = '';
+  if (/^[0-9O]$/i.test(marca)) marca = '';
+
+  return {
+    ...prod,
+    codigo_interno: codigo,
+    referencia,
+    marca,
+    precio,
+    nombre: nombre || referencia || codigo,
+  };
+}
+
+// Filtra filas basura (ej: "009", "010", "015", "00", "0 0", "213" sin datos reales)
+export function esProductoValido(prod) {
+  if (!prod) return false;
+  const cod = String(prod.codigo_interno || '').trim();
+  const nom = String(prod.nombre || '').trim();
+  const precio = Number(prod.precio || 0);
+  const stock = Number(prod.stock || 0);
+  const tieneFoto = Boolean(prod.fotoFile || prod.fotoPreview || prod.foto_url);
+
+  const letrasNombre = (nom.match(/[a-zA-ZáéíóúñÁÉÍÓÚÑ]/g) || []).length;
+  const esCodSoloDigitosCorto = /^\d{1,4}$/.test(cod);
+  const esNomSoloNumerosOSignos = /^[\d\s.,/=-]+$/.test(nom);
+
+  // Descartar códigos tipo "003", "009", "010", "012", "015", "016", "017", "213" sin producto real
+  if (esCodSoloDigitosCorto && !tieneFoto && letrasNombre < 3) return false;
+  if (esNomSoloNumerosOSignos && !tieneFoto && precio <= 0 && stock <= 0) return false;
+  if (!nom && !cod && !tieneFoto) return false;
+  if (letrasNombre < 2 && precio <= 0 && stock <= 0 && !tieneFoto) return false;
+
+  return true;
+}
+
 export function detectarCategoriaPorTexto(texto, categoriasDisponibles = [], codigo = '') {
   const t = normalizarTexto(texto);
   const cod = String(codigo || '').toUpperCase().trim();
@@ -136,13 +332,23 @@ export function detectarCategoriaPorTexto(texto, categoriasDisponibles = [], cod
   if (/\b(aceite|lubricante|refrigerante|coolant|liga|limpiador|aditivo|grasa|spray|silicon|wd40|10w|15w|20w|5w|sae|dot3|dot4|atf|quimico|filtro)\b/.test(t)) {
     return catsLimpias.find((c) => /quimic|lubric|filtro/i.test(c)) || 'Productos Químicos';
   }
-  if (/\b(bujia|bobina|alternador|arranque|sensor|fusible|rele|relay|bombillo|led|faro|bateria|cable bujia|switch|electroventilador|regulador|estator|cdi|electric|corneta|pito)\b/.test(t)) {
+  if (
+    /^PE\d/.test(cod) ||
+    /\b(bujia|bobina|alternador|arranque|sensor|fusible|rele|relay|bombillo|led|faro|bateria|cable bujia|switch|electroventilador|regulador|estator|cdi|electric|corneta|pito)\b/.test(
+      t
+    )
+  ) {
     return catsLimpias.find((c) => /electr/i.test(c)) || 'Partes Eléctricas';
   }
-  if (/\b(pastilla|banda freno|disco freno|amortiguador|meseta|terminal|rotula|munon|buje|espiral|freno|suspension|tripode|punta tripoide)\b/.test(t)) {
+  if (/\b(pastilla|banda freno|disco freno|amortiguador|meseta|terminal|rotula|munon|buje|espiral|freno|suspension|tripode|punta tripoide|cubo de rueda)\b/.test(t)) {
     return catsLimpias.find((c) => /freno|suspens|mecan/i.test(c)) || 'Frenos y Suspensión';
   }
-  if (/\b(correa|empaque|empacadura|piston|anillo|valvula|bomba agua|bomba gasolina|termostato|radiador|estopera|rolinera|rodamiento|kit tiempo|tensor|clutch|croche|mecan)\b/.test(t)) {
+  if (
+    /^PM\d/.test(cod) ||
+    /\b(correa|empaque|empacadura|piston|anillo|valvula|bomba agua|bomba gasolina|termostato|radiador|estopera|rolinera|rodamiento|kit tiempo|tensor|clutch|croche|mecan)\b/.test(
+      t
+    )
+  ) {
     return catsLimpias.find((c) => /mecan|carro/i.test(c)) || 'Partes Mecánicas';
   }
 
@@ -229,11 +435,11 @@ export function autoDetectarMapeo(encabezados) {
 }
 
 // ============================================================================
-// FUSIÓN DE MÚLTIPLES ARCHIVOS (EJ: PDF 1 FOTOS/PRECIOS + PDF 2 STOCK)
+// FUSIÓN DE MÚLTIPLES ARCHIVOS (EJ: PDF 1 FOTOS/PRECIOS + PDF 2 STOCK/LISTA)
 // Y CRUCE AUTOMÁTICO CONTRA EL INVENTARIO EXISTENTE EN SUPABASE
 // ============================================================================
 export function fusionarLotesProductos(listaBase = [], listaNueva = []) {
-  const resultado = (listaBase || []).map((it) => ({ ...it }));
+  const resultado = (listaBase || []).map((it) => limpiarProductoExtraido(it));
   const idxPorCodigo = new Map();
   const idxPorRef = new Map();
   const idxPorNombre = new Map();
@@ -244,12 +450,13 @@ export function fusionarLotesProductos(listaBase = [], listaNueva = []) {
     const nom = normalizarTexto(item.nombre);
     if (cod && !/^PDF-P\d+/i.test(cod) && !idxPorCodigo.has(cod)) idxPorCodigo.set(cod, idx);
     if (ref && ref.length >= 4 && !idxPorRef.has(ref)) idxPorRef.set(ref, idx);
-    if (nom && nom.length >= 5 && !idxPorNombre.has(nom)) idxPorNombre.set(nom, idx);
+    if (nom && nom.length >= 6 && !idxPorNombre.has(nom)) idxPorNombre.set(nom, idx);
   };
 
   resultado.forEach(registrarIndices);
 
-  for (const nuevo of listaNueva || []) {
+  for (const rawNuevo of listaNueva || []) {
+    const nuevo = limpiarProductoExtraido(rawNuevo);
     const cod = normalizarCodigoClave(nuevo.codigo_interno);
     const ref = normalizarCodigoClave(nuevo.referencia);
     const nom = normalizarTexto(nuevo.nombre);
@@ -263,55 +470,65 @@ export function fusionarLotesProductos(listaBase = [], listaNueva = []) {
       matchIdx = idxPorRef.get(cod);
     } else if (ref && ref.length >= 4 && idxPorCodigo.has(ref)) {
       matchIdx = idxPorCodigo.get(ref);
-    } else if (nom && nom.length >= 5 && idxPorNombre.has(nom)) {
+    } else if (nom && nom.length >= 6 && idxPorNombre.has(nom)) {
       matchIdx = idxPorNombre.get(nom);
     }
 
     if (matchIdx === -1) {
       const idx = resultado.length;
-      const copia = { ...nuevo };
-      resultado.push(copia);
-      registrarIndices(copia, idx);
+      resultado.push(nuevo);
+      registrarIndices(nuevo, idx);
     } else {
       const actual = resultado[matchIdx];
       const nuevoTraeStock = Boolean(nuevo.stockDetectado) || Number(nuevo.stock || 0) > 0;
-      const actualEsPlaceholder = /^Producto P[áa]g/i.test(actual.nombre || '');
 
-      resultado[matchIdx] = {
-        ...actual,
-        codigo_interno: actual.codigo_interno && !/^PDF-P\d+/i.test(actual.codigo_interno)
+      // Elegir siempre el nombre de mayor calidad (evita que "00-10" o "/SILVERADO" ganen al nombre real)
+      const scoreActual = puntajeCalidadNombre(actual.nombre, actual.codigo_interno, actual.referencia);
+      const scoreNuevo = puntajeCalidadNombre(nuevo.nombre, nuevo.codigo_interno, nuevo.referencia);
+      const mejorNombre = scoreNuevo > scoreActual ? nuevo.nombre : actual.nombre;
+
+      const mejorCodigo =
+        actual.codigo_interno && !/^PDF-P\d+/i.test(actual.codigo_interno)
           ? actual.codigo_interno
-          : nuevo.codigo_interno || actual.codigo_interno,
-        referencia: actual.referencia || nuevo.referencia || '',
-        nombre: !actualEsPlaceholder && actual.nombre
-          ? actual.nombre
-          : nuevo.nombre || actual.nombre,
-        marca: actual.marca || nuevo.marca || '',
+          : nuevo.codigo_interno || actual.codigo_interno;
+
+      const mejorRef =
+        nuevo.referencia && (!actual.referencia || nuevo.referencia.length > actual.referencia.length)
+          ? nuevo.referencia
+          : actual.referencia || nuevo.referencia || '';
+
+      const fusionado = limpiarProductoExtraido({
+        ...actual,
+        codigo_interno: mejorCodigo,
+        referencia: mejorRef,
+        nombre: mejorNombre,
+        marca: nuevo.marca || actual.marca || '',
         categoria: actual.categoria || nuevo.categoria || 'Accesorios',
-        unidad_medida: actual.unidad_medida && actual.unidad_medida !== 'Unidad'
-          ? actual.unidad_medida
-          : nuevo.unidad_medida || actual.unidad_medida || 'Unidad',
-        precio: Number(nuevo.precio || 0) > 0
-          ? Number(nuevo.precio)
-          : Number(actual.precio || 0),
+        unidad_medida:
+          actual.unidad_medida && actual.unidad_medida !== 'Unidad'
+            ? actual.unidad_medida
+            : nuevo.unidad_medida || actual.unidad_medida || 'Unidad',
+        precio: Number(nuevo.precio || 0) > 0 ? Number(nuevo.precio) : Number(actual.precio || 0),
         stock: nuevoTraeStock ? Math.max(0, parseInt(nuevo.stock || 0, 10) || 0) : actual.stock,
         stockDetectado: Boolean(actual.stockDetectado || nuevoTraeStock),
         vehiculos_compatibles: actual.vehiculos_compatibles || nuevo.vehiculos_compatibles || '',
-        ubicacion: actual.ubicacion || nuevo.ubicacion || '',
+        ubicacion: nuevo.ubicacion || actual.ubicacion || '',
         descripcion:
-          actual.descripcion && !/^Importado de PDF|^Foto extra/i.test(actual.descripcion)
+          actual.descripcion && !/^Importado de |^Foto extra/i.test(actual.descripcion)
             ? actual.descripcion
             : nuevo.descripcion || actual.descripcion || '',
-        fotoFile: nuevo.fotoFile || actual.fotoFile || null,
-        fotoPreview: nuevo.fotoPreview || actual.fotoPreview || '',
-        foto_url: nuevo.foto_url || actual.foto_url || '',
+        fotoFile: actual.fotoFile || nuevo.fotoFile || null,
+        fotoPreview: actual.fotoPreview || nuevo.fotoPreview || '',
+        foto_url: actual.foto_url || nuevo.foto_url || '',
         _combinadoDeArchivos: true,
-      };
-      registrarIndices(resultado[matchIdx], matchIdx);
+      });
+
+      resultado[matchIdx] = fusionado;
+      registrarIndices(fusionado, matchIdx);
     }
   }
 
-  return resultado;
+  return resultado.filter(esProductoValido);
 }
 
 export function cruzarConInventario(items = [], productosInventario = []) {
@@ -325,7 +542,7 @@ export function cruzarConInventario(items = [], productosInventario = []) {
     const nom = normalizarTexto(p.nombre);
     if (cod && !porCodigo.has(cod)) porCodigo.set(cod, p);
     if (ref && ref.length >= 4 && !porRef.has(ref)) porRef.set(ref, p);
-    if (nom && nom.length >= 5 && !porNombre.has(nom)) porNombre.set(nom, p);
+    if (nom && nom.length >= 6 && !porNombre.has(nom)) porNombre.set(nom, p);
   }
 
   return (items || []).map((it) => {
@@ -348,7 +565,7 @@ export function cruzarConInventario(items = [], productosInventario = []) {
     } else if (ref && ref.length >= 4 && porCodigo.has(ref)) {
       match = porCodigo.get(ref);
       matchPor = 'código';
-    } else if (nom && nom.length >= 5 && porNombre.has(nom)) {
+    } else if (nom && nom.length >= 6 && porNombre.has(nom)) {
       match = porNombre.get(nom);
       matchPor = 'nombre';
     }
@@ -654,7 +871,7 @@ export function construirProductosDesdeFilas(filasCrudas, mapeo, categoriasDispo
     );
     const unidad_medida = detectarUnidadPorTexto(unidadCruda, `${nombre} ${descripcion}`);
 
-    resultado.push({
+    const limpio = limpiarProductoExtraido({
       _tempId: `imp_${idx}_${fila.rowIndex}_${Date.now()}`,
       seleccionado: true,
       codigo_interno: codigo,
@@ -675,13 +892,17 @@ export function construirProductosDesdeFilas(filasCrudas, mapeo, categoriasDispo
       fotoPreview: fila.fotoPreview || (fotoUrlExterna.startsWith('http') ? fotoUrlExterna : ''),
       foto_url: fotoUrlExterna.startsWith('http') ? fotoUrlExterna : '',
     });
+
+    if (esProductoValido(limpio)) {
+      resultado.push(limpio);
+    }
   });
 
   return resultado;
 }
 
 // ============================================================================
-// PDF: CIERRE SEGURO, INSPECCIÓN, DETECCIÓN TABULAR + TARJETAS CON FOTOS
+// PDF: CIERRE SEGURO, INSPECCIÓN, TABLAS CON BARRERAS + TARJETAS POR BANDAS
 // ============================================================================
 async function cerrarPdfSeguro(pdf, loadingTask) {
   try {
@@ -901,6 +1122,100 @@ function esLayoutCuadricula(imagenes) {
   return paresEnMismaFila >= 1;
 }
 
+// Asigna cada texto a su tarjeta exacta usando bandas por fila de imágenes y divisiones X por columna
+function asignarTextosATarjetasCuadricula(imagenesPag, itemsTexto, viewport) {
+  const textosPorTarjeta = imagenesPag.map(() => []);
+  if (imagenesPag.length === 0) return textosPorTarjeta;
+
+  // 1. Agrupar imágenes en filas visuales
+  const filasImg = [];
+  imagenesPag.forEach((img, origIdx) => {
+    const filaMatch = filasImg.find(
+      (f) => Math.abs(f.yRef - img.yCenter) < Math.max(f.hRef, img.h) * 0.65
+    );
+    if (filaMatch) {
+      filaMatch.cards.push({ img, origIdx });
+      filaMatch.minY = Math.min(filaMatch.minY, img.minY);
+      filaMatch.maxY = Math.max(filaMatch.maxY, img.maxY);
+    } else {
+      filasImg.push({
+        yRef: img.yCenter,
+        hRef: img.h,
+        minY: img.minY,
+        maxY: img.maxY,
+        cards: [{ img, origIdx }],
+      });
+    }
+  });
+
+  filasImg.sort((a, b) => a.minY - b.minY);
+  filasImg.forEach((f) => f.cards.sort((a, b) => a.img.xCenter - b.img.xCenter));
+
+  // Determinar si hay título de tarjeta justo encima de la primera fila de imágenes
+  const margenArribaPrimera = 32;
+
+  // 2. Definir límites verticales [top, bottom] para cada fila de tarjetas
+  const bandas = filasImg.map((f, rIdx) => {
+    const prev = rIdx > 0 ? filasImg[rIdx - 1] : null;
+    const next = rIdx < filasImg.length - 1 ? filasImg[rIdx + 1] : null;
+
+    // En catálogos de repuestos, el bloque de texto de la tarjeta suele ir debajo de su foto
+    // (o un código corto justo encima de la foto)
+    const top = prev
+      ? Math.max(prev.maxY + 4, f.minY - 26)
+      : Math.max(viewport.height * 0.06, f.minY - margenArribaPrimera);
+
+    const bottom = next
+      ? Math.max(f.maxY + 8, next.minY - 26)
+      : viewport.height * 0.96;
+
+    return { top, bottom, cards: f.cards };
+  });
+
+  // 3. Asignar cada item de texto a la banda vertical y columna horizontal correspondiente
+  for (const it of itemsTexto) {
+    if (it.y > viewport.height * 0.95 && /^\d{1,4}$/.test(it.str)) continue;
+
+    let banda = bandas.find((b) => it.y >= b.top && it.y <= b.bottom);
+    if (!banda) {
+      // Si cayó justo fuera de margen, asociar a la fila más cercana verticalmente (si está a <= 90px)
+      let mejorDist = 90;
+      for (const b of bandas) {
+        const d = it.y < b.top ? b.top - it.y : it.y - b.bottom;
+        if (d < mejorDist) {
+          mejorDist = d;
+          banda = b;
+        }
+      }
+    }
+    if (!banda) continue;
+
+    const xCentroTexto = it.x + Math.min(it.w, 60) * 0.25;
+    let elegida = banda.cards[0];
+
+    for (let c = 0; c < banda.cards.length; c++) {
+      const actual = banda.cards[c];
+      const izq =
+        c === 0
+          ? -Infinity
+          : (banda.cards[c - 1].img.maxX + actual.img.minX) / 2;
+      const der =
+        c === banda.cards.length - 1
+          ? Infinity
+          : (actual.img.maxX + banda.cards[c + 1].img.minX) / 2;
+
+      if (xCentroTexto >= izq && xCentroTexto <= der) {
+        elegida = actual;
+        break;
+      }
+    }
+
+    textosPorTarjeta[elegida.origIdx].push(it);
+  }
+
+  return textosPorTarjeta;
+}
+
 function extraerItemsTextoCanvas(textContent, viewport) {
   return (textContent.items || [])
     .filter((it) => String(it.str || '').trim() !== '')
@@ -939,12 +1254,11 @@ function agruparItemsEnFilasCanvas(items, toleranciaY = 7) {
   });
 }
 
-// Detecta encabezados de tabla de inventario en PDF (ej: Código | Descripción | Existencia | Precio)
 function agruparTokensEncabezadoProd(items) {
   const grupos = [];
   for (const it of items) {
     const ultimo = grupos[grupos.length - 1];
-    if (ultimo && it.x - ultimo.xFin <= 16) {
+    if (ultimo && it.x - ultimo.xFin <= 14) {
       ultimo.str = `${ultimo.str} ${it.str}`.replace(/\s+/g, ' ').trim();
       ultimo.xFin = Math.max(ultimo.xFin, it.x + it.w);
     } else {
@@ -972,9 +1286,12 @@ function identificarColumnaProductoPdf(textoToken) {
   if (/^(existencia|existencias|exist\.?|stock|cant\.?|cantidad|disponible|disp\.?|saldo|actual|inventario)/.test(norm)) {
     return 'stock';
   }
-  if (/^(precio|pvp|usd|precio\s*\$|precio\s*usd|valor|costo|unitario)/.test(norm)) return 'precio';
+  if (/^(precio|pvp|usd|divisa|precio\s*\$|precio\s*usd|precio\s*\d|valor|costo|unitario|lista|desc)/.test(norm)) {
+    return 'precio';
+  }
   if (/^(ubicaci[oó]n|estante|almac[eé]n|dep[oó]sito)/.test(norm)) return 'ubicacion';
   if (/^(foto|imagen|img)$/.test(norm)) return 'foto';
+  if (/^(bulto|caja|iva|imp|impuesto|clase|estatus|tipo|moneda|bs)$/.test(norm)) return 'ignorar';
   return null;
 }
 
@@ -984,18 +1301,39 @@ function detectarTablaInventarioPdf(filas) {
     const tokens = agruparTokensEncabezadoProd(fila.items);
     const columnas = [];
     const usadas = new Set();
+    let cantPrecios = 0;
 
     for (const tok of tokens) {
-      const key = identificarColumnaProductoPdf(tok.str);
+      let key = identificarColumnaProductoPdf(tok.str);
+      if (key === 'precio') {
+        cantPrecios += 1;
+        key = cantPrecios === 1 ? 'precio' : `precio_${cantPrecios}`;
+      } else if (key === 'ignorar') {
+        key = `ignorar_${columnas.length}`;
+      } else if (!key && columnas.length > 0 && tok.str.length >= 2) {
+        // Barrera de columna desconocida para que no se mezcle con la columna vecina
+        key = `extra_${columnas.length}`;
+      }
+
       if (key && !usadas.has(key)) {
         usadas.add(key);
-        columnas.push({ key, x: tok.x, label: tok.str });
+        columnas.push({
+          key,
+          x: tok.x,
+          xFin: tok.xFin,
+          esNumerica: key === 'stock' || key.startsWith('precio'),
+          label: tok.str,
+        });
       }
     }
 
+    const reconocidas = columnas.filter(
+      (c) => !c.key.startsWith('extra_') && !c.key.startsWith('ignorar_')
+    ).length;
     const tieneIdentificador = usadas.has('codigo_interno') || usadas.has('nombre');
     const tieneDato = usadas.has('stock') || usadas.has('precio') || usadas.has('nombre');
-    if (columnas.length >= 3 && tieneIdentificador && tieneDato) {
+
+    if (reconocidas >= 3 && tieneIdentificador && tieneDato) {
       columnas.sort((a, b) => a.x - b.x);
       return { headerIdx: idx, headerY: fila.y, columnas };
     }
@@ -1003,16 +1341,34 @@ function detectarTablaInventarioPdf(filas) {
   return null;
 }
 
-function asignarItemColumnaProd(itemX, columnas) {
-  let elegida = columnas[0];
+// Asigna un item a su columna respetando alineación a la derecha en columnas de Precio y Stock
+function asignarItemColumnaProd(item, columnas) {
+  const itemX = item.x;
+  const itemMid = item.x + item.w * 0.5;
+  const esNumeroPuro = /^[\s$Bs]*\d{1,6}(?:[.,]\d{1,2})?[\s$%]*$/.test(item.str);
+
   for (let i = 0; i < columnas.length; i++) {
-    if (itemX >= columnas[i].x - 10) {
-      elegida = columnas[i];
-    } else {
-      break;
+    const col = columnas[i];
+    const next = columnas[i + 1];
+
+    if (!next) return col.key;
+
+    // Si la siguiente columna es numérica y este texto es un número que cae cerca de ella, asignarlo allí
+    if (next.esNumerica && esNumeroPuro) {
+      const limiteNum = Math.min(next.x - 12, (col.xFin + next.x) / 2);
+      if (itemMid >= limiteNum) continue;
+    }
+
+    const corte = next.esNumerica
+      ? Math.max(col.xFin + 6, next.x - 14)
+      : next.x - 8;
+
+    if (itemX < corte) {
+      return col.key;
     }
   }
-  return elegida.key;
+
+  return columnas[columnas.length - 1].key;
 }
 
 function esFilaRuidoInventarioPdf(texto) {
@@ -1020,7 +1376,7 @@ function esFilaRuidoInventarioPdf(texto) {
   if (!t || t.length < 2) return true;
   if (/^(pagina|pag|page)\s*\d+/.test(t)) return true;
   if (/^\d+\s*(\/|de)\s*\d+$/.test(t)) return true;
-  if (/^(total\s+general|total\s+articulos|total\s+productos|total\s+existencia|subtotal|reporte\s+de\s+inventario|listado\s+de\s+(articulos|productos|inventario)|desde\s+articulo|hasta\s+articulo|ordenado\s+por|leyenda\b)/.test(t)) {
+  if (/^(total\s+general|total\s+articulos|total\s+productos|total\s+existencia|subtotal|reporte\s+de\s+inventario|listado\s+de\s+(articulos|productos|inventario)|lista\s+de\s+precios|desde\s+articulo|hasta\s+articulo|ordenado\s+por|leyenda\b|fecha\s*:)/.test(t)) {
     return true;
   }
   return false;
@@ -1050,22 +1406,16 @@ function extraerPrecioInteligente(texto) {
     return { precio: limpiarNumero(mMoneda[1]), fragmento: mMoneda[0] };
   }
 
+  // Buscar par de precios (divisa + lista) en cualquier posición
+  const par = extraerParPreciosDeTexto(texto);
+  if (par) {
+    return { precio: par.precioLista, fragmento: par.fragmento };
+  }
+
   const sinMedidas = texto.replace(
     /\b\d+(?:[.,]\d+)?\s*(?:mm|cm|m|ml|lt|lts|l|v|w|a|kg|g|oz|hp|cc|pulg|")\b/gi,
     ' '
   );
-
-  const mParFinal = sinMedidas.match(/(\d{1,4}[.,]\d{1,2})\s+(\d{1,4}(?:[.,]\d{1,2})?)\s*$/);
-  if (mParFinal) {
-    const n1 = limpiarNumero(mParFinal[1]);
-    const n2 = limpiarNumero(mParFinal[2]);
-    if (n2 > 0 && n2 < 10000 && !(n2 >= 1980 && n2 <= 2030)) {
-      return { precio: n2, fragmento: mParFinal[0] };
-    }
-    if (n1 > 0 && n1 < 10000) {
-      return { precio: n1, fragmento: mParFinal[0] };
-    }
-  }
 
   const decimales = [...sinMedidas.matchAll(/\b(\d{1,4}[.,]\d{1,2})\b/g)];
   for (let i = decimales.length - 1; i >= 0; i--) {
@@ -1091,19 +1441,23 @@ function parsearTextoProductoPdf(texto, categoriasDisponibles, categoriaPagina =
   const codigo = mCod ? mCod[1].toUpperCase() : '';
 
   let textoSinCod = mCod ? trabajo.replace(mCod[0], ' ') : trabajo;
-  const mRef = textoSinCod.match(/\b([A-Z]{1,4}\d{3,6}[A-Z0-9-]*|\d{3,6}-[A-Z0-9]{2,6})\b/);
-  const referencia = mRef ? mRef[1].toUpperCase() : codigo;
-
   const { precio, fragmento: fragPrecio } = extraerPrecioInteligente(textoSinCod);
+  if (fragPrecio) {
+    textoSinCod = textoSinCod.replace(fragPrecio, ' ').replace(/\s+/g, ' ').trim();
+  }
 
-  let nombre = textoSinCod;
-  if (fragPrecio) nombre = nombre.replace(fragPrecio, ' ');
-  nombre = nombre
+  const mRef = textoSinCod.match(/\b([A-Z0-9]{2,6}-[A-Z0-9]{2,6}(?:-[A-Z0-9]{1,4})?|[A-Z]{1,4}\d{4,7}[A-Z0-9]*)\b/);
+  const referencia = mRef ? mRef[1].toUpperCase() : '';
+  if (mRef) {
+    textoSinCod = textoSinCod.replace(mRef[0], ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  const nombre = textoSinCod
     .replace(/\b(ref|cod|codigo|precio|usd|bcv|binance|disponible|stock|existencia|pvp)\s*:?/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
-  if (nombre.length < 2 && !codigo) return null;
+  if (nombre.length < 2 && !codigo && !referencia) return null;
 
   const categoria = detectarCategoriaPorTexto(
     `${categoriaPagina} ${nombre}`,
@@ -1111,7 +1465,7 @@ function parsearTextoProductoPdf(texto, categoriasDisponibles, categoriaPagina =
     codigo
   );
 
-  return {
+  return limpiarProductoExtraido({
     codigo_interno: codigo,
     referencia,
     nombre: nombre || referencia || codigo,
@@ -1125,7 +1479,7 @@ function parsearTextoProductoPdf(texto, categoriasDisponibles, categoriaPagina =
     stock_minimo: 5,
     vehiculos_compatibles: '',
     ubicacion: '',
-  };
+  });
 }
 
 export async function analizarCatalogoPdf(
@@ -1169,7 +1523,6 @@ export async function analizarCatalogoPdf(
       let offCanvas = null;
 
       try {
-        // Primero revisar texto y coordenadas de imágenes; solo renderizar canvas si la página realmente tiene fotos
         const [textContent, cajasImagen] = await Promise.all([
           pagina.getTextContent(),
           detectarCajasImagenPaginaPdf(pagina, viewport),
@@ -1203,7 +1556,7 @@ export async function analizarCatalogoPdf(
 
         const itemsTexto = extraerItemsTextoCanvas(textContent, viewport);
         const textoEncabezado = itemsTexto
-          .filter((it) => it.y < viewport.height * 0.11)
+          .filter((it) => it.y < viewport.height * 0.1)
           .map((it) => it.str)
           .join(' ');
 
@@ -1216,35 +1569,11 @@ export async function analizarCatalogoPdf(
 
         // MODO 1: Catálogo visual en cuadrícula con fotos
         if (esCuadricula && imagenesPag.length > 0) {
-          const textosPorTarjeta = imagenesPag.map(() => []);
-          const minYImagenes = Math.min(...imagenesPag.map((im) => im.minY));
-
-          for (const it of itemsTexto) {
-            if (it.y < minYImagenes - 48) continue;
-            if (it.y > viewport.height * 0.95 && /^\d{1,4}$/.test(it.str)) continue;
-
-            let mejorIdx = -1;
-            let mejorScore = Infinity;
-
-            for (let i = 0; i < imagenesPag.length; i++) {
-              const img = imagenesPag[i];
-              const dx = it.x - img.xCenter;
-              const dy = it.y - img.yCenter;
-
-              const pesoY = dy >= -img.h * 0.6 ? 1.0 : 2.6;
-              const pesoX = Math.abs(dx) <= img.w * 0.75 ? 0.8 : 1.7;
-              const score = Math.hypot(dx * pesoX, dy * pesoY);
-
-              if (score < mejorScore) {
-                mejorScore = score;
-                mejorIdx = i;
-              }
-            }
-
-            if (mejorIdx !== -1 && mejorScore < Math.max(viewport.width, viewport.height) * 0.45) {
-              textosPorTarjeta[mejorIdx].push(it);
-            }
-          }
+          const textosPorTarjeta = asignarTextosATarjetasCuadricula(
+            imagenesPag,
+            itemsTexto,
+            viewport
+          );
 
           imagenesPag.forEach((img, idx) => {
             const lineasCard = agruparItemsEnFilasCanvas(textosPorTarjeta[idx], 10);
@@ -1301,7 +1630,7 @@ export async function analizarCatalogoPdf(
 
             const celdas = {};
             for (const it of fila.items) {
-              const colKey = asignarItemColumnaProd(it.x, columnasTablaActivas);
+              const colKey = asignarItemColumnaProd(it, columnasTablaActivas);
               celdas[colKey] = celdas[colKey] ? `${celdas[colKey]} ${it.str}` : it.str;
             }
 
@@ -1312,31 +1641,42 @@ export async function analizarCatalogoPdf(
             const cat = String(celdas.categoria || '').trim();
             const und = String(celdas.unidad_medida || '').trim();
             const ubic = String(celdas.ubicacion || '').trim();
-            const precioStr = String(celdas.precio || '').trim();
             const stockStr = String(celdas.stock || '').trim();
 
-            if (!cod && !nom && !ref && !precioStr && !stockStr) continue;
+            // Recolectar todas las columnas de precio detectadas (ej: precio divisa y precio lista) y usar el precio lista (mayor)
+            const preciosFila = Object.keys(celdas)
+              .filter((k) => k === 'precio' || k.startsWith('precio_'))
+              .map((k) => limpiarNumero(celdas[k]))
+              .filter((v) => v > 0 && v < 100000);
+            const precioVal = preciosFila.length > 0 ? Math.max(...preciosFila) : 0;
+
+            if (!cod && !nom && !ref && precioVal <= 0 && !stockStr) continue;
+
+            const tieneStockValido = stockStr !== '' && /\d/.test(stockStr);
+            const tienePrecioValido = precioVal > 0;
+            const esCodBasura = /^\d{1,3}$/.test(cod) && !tienePrecioValido && !tieneStockValido && nom.replace(/[^a-zA-Z]/g, '').length < 3;
+            if (esCodBasura) continue;
 
             const ultimo = productosPagTabla[productosPagTabla.length - 1];
-            const tieneStockValido = stockStr !== '' && /\d/.test(stockStr);
-            const tienePrecioValido = precioStr !== '' && /\d/.test(precioStr);
+            const codValidoProducto =
+              Boolean(cod) && (!/^\d{1,3}$/.test(cod) || tienePrecioValido || tieneStockValido || nom.length >= 4);
+
             const iniciaNuevo =
-              Boolean(cod) ||
+              codValidoProducto ||
               !ultimo ||
               (Boolean(nom) && (tieneStockValido || tienePrecioValido || Boolean(ref)));
 
             if (iniciaNuevo) {
-              const precioVal = tienePrecioValido ? Math.max(0, limpiarNumero(precioStr)) : 0;
               const stockVal = tieneStockValido
                 ? Math.max(0, Math.round(limpiarNumero(stockStr)))
                 : 0;
 
-              productosPagTabla.push({
+              const candidato = limpiarProductoExtraido({
                 _tempId: `pdf_tab_${p}_${productos.length}_${productosPagTabla.length}_${Date.now()}`,
                 _y: fila.y,
                 seleccionado: true,
                 codigo_interno: cod,
-                referencia: ref || cod,
+                referencia: ref,
                 nombre: nom || ref || cod,
                 marca,
                 categoria: detectarCategoriaPorTexto(
@@ -1357,22 +1697,27 @@ export async function analizarCatalogoPdf(
                 fotoPreview: '',
                 foto_url: '',
               });
+
+              if (esProductoValido(candidato)) {
+                productosPagTabla.push(candidato);
+              }
             } else {
               // Continuación multilínea del nombre o datos faltantes
-              if (nom) ultimo.nombre = `${ultimo.nombre} ${nom}`.replace(/\s+/g, ' ').trim();
+              if (nom) {
+                ultimo.nombre = `${ultimo.nombre} ${nom}`.replace(/\s+/g, ' ').trim();
+              }
               if (tieneStockValido && !ultimo.stockDetectado) {
                 ultimo.stock = Math.max(0, Math.round(limpiarNumero(stockStr)));
                 ultimo.stockDetectado = true;
               }
               if (tienePrecioValido && ultimo.precio === 0) {
-                ultimo.precio = Math.max(0, limpiarNumero(precioStr));
+                ultimo.precio = precioVal;
               }
               if (marca && !ultimo.marca) ultimo.marca = marca;
               if (ubic && !ultimo.ubicacion) ultimo.ubicacion = ubic;
             }
           }
 
-          // Asociar fotos si la tabla también tenía miniaturas por fila
           for (const prod of productosPagTabla) {
             if (imagenesPag.length > 0) {
               let mejorImg = null;
@@ -1392,7 +1737,10 @@ export async function analizarCatalogoPdf(
               }
             }
             delete prod._y;
-            productos.push(prod);
+            const finalProd = limpiarProductoExtraido(prod);
+            if (esProductoValido(finalProd)) {
+              productos.push(finalProd);
+            }
           }
         } else {
           // MODO 3: Listado libre por líneas
@@ -1422,7 +1770,7 @@ export async function analizarCatalogoPdf(
               t.length > 3
             ) {
               const ult = candidatosPag[candidatosPag.length - 1];
-              if (ult.nombre.length < 65) {
+              if (ult.nombre.length < 75) {
                 ult.nombre = `${ult.nombre} ${t}`.replace(/\s+/g, ' ').trim();
               }
             }
@@ -1443,7 +1791,7 @@ export async function analizarCatalogoPdf(
 
             if (mejorImg) mejorImg.usada = true;
 
-            productos.push({
+            const finalProd = limpiarProductoExtraido({
               _tempId: `pdf_t_${p}_${productos.length}_${Date.now()}`,
               seleccionado: true,
               codigo_interno: prod.codigo_interno,
@@ -1464,6 +1812,10 @@ export async function analizarCatalogoPdf(
               fotoPreview: mejorImg?.previewUrl || '',
               foto_url: '',
             });
+
+            if (esProductoValido(finalProd)) {
+              productos.push(finalProd);
+            }
           }
 
           if (candidatosPag.length === 0 && imagenesPag.length > 0) {
@@ -1514,7 +1866,7 @@ export async function analizarCatalogoPdf(
     encabezados: [],
     mapeoInicial: {},
     filasCrudas: [],
-    productos,
+    productos: productos.filter(esProductoValido),
     totalImagenesDetectadas: productos.filter((p) => p.fotoFile).length,
   };
 }

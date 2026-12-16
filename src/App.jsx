@@ -16,7 +16,7 @@ import {
   Building2,
   Wallet,
   ClipboardList,
-  Map,
+  Map as MapIcon,
   Truck,
   Search,
   Menu,
@@ -1246,6 +1246,15 @@ export default function App() {
         .replace(/\s+/g, ' ')
         .trim();
 
+    const subirFotoConReintento = async (archivo) => {
+      for (let intento = 0; intento < 2; intento++) {
+        const sub = await subirFotoProducto(archivo);
+        if (sub.ok && sub.url) return sub.url;
+        if (intento === 0) await new Promise((r) => setTimeout(r, 400));
+      }
+      return '';
+    };
+
     try {
       const marcasUnicas = [...new Set(lote.map((i) => i.marca?.trim()).filter(Boolean))];
       const catsUnicas = [...new Set(lote.map((i) => i.categoria?.trim()).filter(Boolean))];
@@ -1276,10 +1285,10 @@ export default function App() {
           );
       }
 
-      const porId = new Map();
-      const porCodigo = new Map();
-      const porRef = new Map();
-      const porNombre = new Map();
+      const porId = new globalThis.Map();
+      const porCodigo = new globalThis.Map();
+      const porRef = new globalThis.Map();
+      const porNombre = new globalThis.Map();
 
       (productos || []).forEach((p) => {
         porId.set(p.id, p);
@@ -1292,147 +1301,207 @@ export default function App() {
       });
 
       const filasInsertar = [];
-      let actualizados = 0;
-      let stockReemplazados = 0;
+      const actualizacionesPendientes = [];
       let fotosSubidas = 0;
+      let procesadosPrep = 0;
+      const CONCURRENCIA_FOTOS = 6;
 
-      for (let i = 0; i < lote.length; i++) {
-        const it = lote[i];
-        const permitirActualizar = it._actualizarExistente !== false;
-        const permitirReemplazarStock = it._reemplazarStock !== false;
-        const permitirActualizarPrecio = it._actualizarPrecio !== false;
-        const permitirActualizarFoto = it._actualizarFoto !== false;
+      for (let i = 0; i < lote.length; i += CONCURRENCIA_FOTOS) {
+        const grupo = lote.slice(i, i + CONCURRENCIA_FOTOS);
+        const resultadosGrupo = await Promise.all(
+          grupo.map(async (it) => {
+            const permitirActualizar = it._actualizarExistente !== false;
+            const permitirReemplazarStock = it._reemplazarStock !== false;
+            const permitirActualizarPrecio = it._actualizarPrecio !== false;
+            const permitirActualizarFoto = it._actualizarFoto !== false;
 
-        let existente = null;
-        if (permitirActualizar) {
-          const cod = normClave(it.codigo_interno);
-          const ref = normClave(it.referencia);
-          const nom = normNombre(it.nombre);
+            let existente = null;
+            if (permitirActualizar) {
+              const cod = normClave(it.codigo_interno);
+              const ref = normClave(it.referencia);
+              const nom = normNombre(it.nombre);
 
-          if (it._productoExistenteId && porId.has(it._productoExistenteId)) {
-            existente = porId.get(it._productoExistenteId);
-          } else if (cod && !/^PDF-P\d+/i.test(cod) && porCodigo.has(cod)) {
-            existente = porCodigo.get(cod);
-          } else if (ref && ref.length >= 4 && porRef.has(ref)) {
-            existente = porRef.get(ref);
-          } else if (cod && cod.length >= 4 && porRef.has(cod)) {
-            existente = porRef.get(cod);
-          } else if (ref && ref.length >= 4 && porCodigo.has(ref)) {
-            existente = porCodigo.get(ref);
-          } else if (nom && nom.length >= 5 && porNombre.has(nom)) {
-            existente = porNombre.get(nom);
+              if (it._productoExistenteId && porId.has(it._productoExistenteId)) {
+                existente = porId.get(it._productoExistenteId);
+              } else if (cod && !/^PDF-P\d+/i.test(cod) && porCodigo.has(cod)) {
+                existente = porCodigo.get(cod);
+              } else if (ref && ref.length >= 4 && porRef.has(ref)) {
+                existente = porRef.get(ref);
+              } else if (cod && cod.length >= 4 && porRef.has(cod)) {
+                existente = porRef.get(cod);
+              } else if (ref && ref.length >= 4 && porCodigo.has(ref)) {
+                existente = porCodigo.get(ref);
+              } else if (nom && nom.length >= 5 && porNombre.has(nom)) {
+                existente = porNombre.get(nom);
+              }
+            }
+
+            let fotoUrl = it.foto_url || '';
+            let subioFoto = false;
+            if (it.fotoFile && (!existente || permitirActualizarFoto)) {
+              const url = await subirFotoConReintento(it.fotoFile);
+              if (url) {
+                fotoUrl = url;
+                subioFoto = true;
+              }
+            }
+
+            return {
+              it,
+              existente,
+              fotoUrl,
+              subioFoto,
+              permitirReemplazarStock,
+              permitirActualizarPrecio,
+              permitirActualizarFoto,
+            };
+          })
+        );
+
+        for (const r of resultadosGrupo) {
+          if (r.subioFoto) fotosSubidas += 1;
+          procesadosPrep += 1;
+
+          const { it, existente, fotoUrl } = r;
+          if (existente) {
+            const updates = { updated_at: new Date().toISOString() };
+            let reemplazoStock = false;
+
+            const traeNuevoStock =
+              Boolean(it.stockDetectado) ||
+              Boolean(it.stockModificado) ||
+              Number(it.stock || 0) > 0;
+
+            if (r.permitirReemplazarStock && traeNuevoStock) {
+              updates.stock = Math.max(0, parseInt(it.stock || 0, 10) || 0);
+              reemplazoStock = true;
+            }
+            if (r.permitirActualizarPrecio && Number(it.precio || 0) > 0) {
+              updates.precio = Number(it.precio);
+            }
+            if (r.permitirActualizarFoto && fotoUrl) {
+              updates.foto_url = fotoUrl;
+            }
+            if (!existente.codigo_interno && it.codigo_interno && !/^PDF-P\d+/i.test(it.codigo_interno)) {
+              updates.codigo_interno = it.codigo_interno.trim().toUpperCase();
+            }
+            if (!existente.referencia && it.referencia) {
+              updates.referencia = it.referencia.trim().toUpperCase();
+            }
+            if (!existente.marca && it.marca) {
+              updates.marca = it.marca.trim();
+            }
+            if (!existente.vehiculos_compatibles && it.vehiculos_compatibles) {
+              updates.vehiculos_compatibles = it.vehiculos_compatibles.trim();
+            }
+            if (!existente.ubicacion && it.ubicacion) {
+              updates.ubicacion = it.ubicacion.trim();
+            }
+
+            actualizacionesPendientes.push({ id: existente.id, updates, reemplazoStock });
+          } else {
+            filasInsertar.push({
+              codigo_interno: (it.codigo_interno || '').trim().toUpperCase(),
+              referencia: (it.referencia || '').trim().toUpperCase(),
+              nombre: it.nombre.trim(),
+              marca: (it.marca || '').trim(),
+              categoria: (it.categoria || 'Accesorios').trim(),
+              unidad_medida: (it.unidad_medida || 'Unidad').trim(),
+              ubicacion: (it.ubicacion || '').trim(),
+              vehiculos_compatibles: (it.vehiculos_compatibles || '').trim(),
+              descripcion: (it.descripcion || '').trim(),
+              especificaciones_extra: [],
+              foto_url: fotoUrl,
+              precio: Math.max(0, Number(it.precio || 0)),
+              stock: Math.max(0, parseInt(it.stock || 0, 10) || 0),
+              stock_minimo: Math.max(0, parseInt(it.stock_minimo || 5, 10) || 5),
+            });
           }
         }
 
-        let fotoUrl = it.foto_url || '';
-        if (it.fotoFile && (!existente || permitirActualizarFoto)) {
-          if (onProgreso) {
-            onProgreso(i + 1, lote.length, `Subiendo foto de "${it.nombre}"...`);
-          }
-          const sub = await subirFotoProducto(it.fotoFile);
-          if (sub.ok && sub.url) {
-            fotoUrl = sub.url;
-            fotosSubidas += 1;
-          }
-        } else if (onProgreso && i % 5 === 0) {
+        if (onProgreso) {
           onProgreso(
-            i + 1,
+            procesadosPrep,
             lote.length,
-            existente
-              ? `Actualizando inventario (${i + 1}/${lote.length})...`
-              : `Preparando registros (${i + 1}/${lote.length})...`
+            `Preparando productos y subiendo fotos (${procesadosPrep}/${lote.length} · ${fotosSubidas} fotos)...`
           );
-        }
-
-        if (existente) {
-          const updates = { updated_at: new Date().toISOString() };
-
-          const traeNuevoStock =
-            Boolean(it.stockDetectado) ||
-            Boolean(it.stockModificado) ||
-            Number(it.stock || 0) > 0;
-
-          if (permitirReemplazarStock && traeNuevoStock) {
-            updates.stock = Math.max(0, parseInt(it.stock || 0, 10) || 0);
-            stockReemplazados += 1;
-          }
-
-          if (permitirActualizarPrecio && Number(it.precio || 0) > 0) {
-            updates.precio = Number(it.precio);
-          }
-
-          if (permitirActualizarFoto && fotoUrl) {
-            updates.foto_url = fotoUrl;
-          }
-
-          if (!existente.codigo_interno && it.codigo_interno && !/^PDF-P\d+/i.test(it.codigo_interno)) {
-            updates.codigo_interno = it.codigo_interno.trim().toUpperCase();
-          }
-          if (!existente.referencia && it.referencia) {
-            updates.referencia = it.referencia.trim().toUpperCase();
-          }
-          if (!existente.marca && it.marca) {
-            updates.marca = it.marca.trim();
-          }
-          if (!existente.vehiculos_compatibles && it.vehiculos_compatibles) {
-            updates.vehiculos_compatibles = it.vehiculos_compatibles.trim();
-          }
-          if (!existente.ubicacion && it.ubicacion) {
-            updates.ubicacion = it.ubicacion.trim();
-          }
-
-          const { error: errUpd } = await supabase
-            .from('productos')
-            .update(updates)
-            .eq('id', existente.id);
-
-          if (errUpd) return { ok: false, error: errUpd.message };
-          actualizados += 1;
-        } else {
-          filasInsertar.push({
-            codigo_interno: (it.codigo_interno || '').trim().toUpperCase(),
-            referencia: (it.referencia || '').trim().toUpperCase(),
-            nombre: it.nombre.trim(),
-            marca: (it.marca || '').trim(),
-            categoria: (it.categoria || 'Accesorios').trim(),
-            unidad_medida: (it.unidad_medida || 'Unidad').trim(),
-            ubicacion: (it.ubicacion || '').trim(),
-            vehiculos_compatibles: (it.vehiculos_compatibles || '').trim(),
-            descripcion: (it.descripcion || '').trim(),
-            especificaciones_extra: [],
-            foto_url: fotoUrl,
-            precio: Math.max(0, Number(it.precio || 0)),
-            stock: Math.max(0, parseInt(it.stock || 0, 10) || 0),
-            stock_minimo: Math.max(0, parseInt(it.stock_minimo || 5, 10) || 5),
-          });
         }
       }
 
-      if (filasInsertar.length > 0) {
+      let actualizados = 0;
+      let stockReemplazados = 0;
+      const CONCURRENCIA_UPDATES = 10;
+
+      for (let i = 0; i < actualizacionesPendientes.length; i += CONCURRENCIA_UPDATES) {
+        const grupoUpd = actualizacionesPendientes.slice(i, i + CONCURRENCIA_UPDATES);
         if (onProgreso) {
           onProgreso(
             lote.length,
             lote.length,
-            `Guardando ${filasInsertar.length} producto(s) nuevo(s)...`
+            `Actualizando inventario existente (${Math.min(i + grupoUpd.length, actualizacionesPendientes.length)}/${actualizacionesPendientes.length})...`
           );
         }
-        for (let i = 0; i < filasInsertar.length; i += 100) {
-          const chunk = filasInsertar.slice(i, i + 100);
-          const { error } = await supabase.from('productos').insert(chunk);
-          if (error) return { ok: false, error: error.message };
+        const resGrupo = await Promise.all(
+          grupoUpd.map(async (u) => {
+            const { error } = await supabase.from('productos').update(u.updates).eq('id', u.id);
+            return { ok: !error, error, reemplazoStock: u.reemplazoStock };
+          })
+        );
+        for (const r of resGrupo) {
+          if (!r.ok) return { ok: false, error: r.error.message };
+          actualizados += 1;
+          if (r.reemplazoStock) stockReemplazados += 1;
         }
       }
 
+      let insertados = 0;
+      let omitidos = 0;
+      const TAMANO_INSERT = 100;
+
+      for (let i = 0; i < filasInsertar.length; i += TAMANO_INSERT) {
+        const chunk = filasInsertar.slice(i, i + TAMANO_INSERT);
+        if (onProgreso) {
+          onProgreso(
+            lote.length,
+            lote.length,
+            `Guardando productos nuevos (${Math.min(i + chunk.length, filasInsertar.length)}/${filasInsertar.length})...`
+          );
+        }
+        const { error } = await supabase.from('productos').insert(chunk);
+        if (!error) {
+          insertados += chunk.length;
+        } else {
+          // Respaldo por sub-lotes si algún registro puntual falla
+          for (let j = 0; j < chunk.length; j += 10) {
+            const sub = chunk.slice(j, j + 10);
+            const { error: errSub } = await supabase.from('productos').insert(sub);
+            if (!errSub) {
+              insertados += sub.length;
+            } else {
+              for (const fila of sub) {
+                const { error: errUno } = await supabase.from('productos').insert([fila]);
+                if (!errUno) insertados += 1;
+                else omitidos += 1;
+              }
+            }
+          }
+        }
+      }
+
+      if (onProgreso) {
+        onProgreso(lote.length, lote.length, 'Sincronizando inventario completo...');
+      }
       await cargarDatos();
 
       const partes = [];
-      if (filasInsertar.length > 0) partes.push(`${filasInsertar.length} nuevo(s)`);
+      if (insertados > 0) partes.push(`${insertados} nuevo(s)`);
       if (actualizados > 0) {
         partes.push(
           `${actualizados} actualizado(s) (${stockReemplazados} con stock reemplazado)`
         );
       }
       if (fotosSubidas > 0) partes.push(`${fotosSubidas} foto(s) subidas`);
+      if (omitidos > 0) partes.push(`${omitidos} omitido(s)`);
 
       return {
         ok: true,
@@ -1791,7 +1860,7 @@ export default function App() {
         {puede('rutas') && (
           <button onClick={() => irAVista('rutas')} className={navBtn('rutas')}>
             <span className="flex items-center gap-3">
-               Rutas y Guías
+              <MapIcon className="w-4 h-4" /> Rutas y Guías
             </span>
           </button>
         )}

@@ -134,7 +134,8 @@ function extraerParPreciosDeTexto(texto, precioConocido = 0) {
     const ratio = n1 / n2;
     const esDescuentoTipico = n2 > n1 && ratio >= 0.52 && ratio <= 0.88;
     const coincidePrecio =
-      precioConocido > 0 && (Math.abs(n2 - precioConocido) < 0.05 || Math.abs(n1 - precioConocido) < 0.05);
+      precioConocido > 0 &&
+      (Math.abs(n2 - precioConocido) < 0.05 || Math.abs(n1 - precioConocido) < 0.05);
 
     if (esDescuentoTipico && (tieneDecimal || coincidePrecio || n2 >= 1)) {
       return {
@@ -979,7 +980,7 @@ async function recortarCajaDeCanvas(offCanvas, box, nombreArchivo) {
 
   if (sw < 28 || sh < 28) return null;
 
-  const escala = Math.min(1, 420 / Math.max(sw, sh));
+  const escala = Math.min(1, 640 / Math.max(sw, sh));
   const tw = Math.max(24, Math.round(sw * escala));
   const th = Math.max(24, Math.round(sh * escala));
 
@@ -997,7 +998,7 @@ async function recortarCajaDeCanvas(offCanvas, box, nombreArchivo) {
     return null;
   }
 
-  const blob = await new Promise((resolve) => tempCanvas.toBlob(resolve, 'image/jpeg', 0.82));
+  const blob = await new Promise((resolve) => tempCanvas.toBlob(resolve, 'image/jpeg', 0.88));
   tempCanvas.width = 0;
   tempCanvas.height = 0;
 
@@ -1151,7 +1152,6 @@ function asignarTextosATarjetasCuadricula(imagenesPag, itemsTexto, viewport) {
   filasImg.sort((a, b) => a.minY - b.minY);
   filasImg.forEach((f) => f.cards.sort((a, b) => a.img.xCenter - b.img.xCenter));
 
-  // Determinar si hay título de tarjeta justo encima de la primera fila de imágenes
   const margenArribaPrimera = 32;
 
   // 2. Definir límites verticales [top, bottom] para cada fila de tarjetas
@@ -1159,8 +1159,6 @@ function asignarTextosATarjetasCuadricula(imagenesPag, itemsTexto, viewport) {
     const prev = rIdx > 0 ? filasImg[rIdx - 1] : null;
     const next = rIdx < filasImg.length - 1 ? filasImg[rIdx + 1] : null;
 
-    // En catálogos de repuestos, el bloque de texto de la tarjeta suele ir debajo de su foto
-    // (o un código corto justo encima de la foto)
     const top = prev
       ? Math.max(prev.maxY + 4, f.minY - 26)
       : Math.max(viewport.height * 0.06, f.minY - margenArribaPrimera);
@@ -1178,7 +1176,6 @@ function asignarTextosATarjetasCuadricula(imagenesPag, itemsTexto, viewport) {
 
     let banda = bandas.find((b) => it.y >= b.top && it.y <= b.bottom);
     if (!banda) {
-      // Si cayó justo fuera de margen, asociar a la fila más cercana verticalmente (si está a <= 90px)
       let mejorDist = 90;
       for (const b of bandas) {
         const d = it.y < b.top ? b.top - it.y : it.y - b.bottom;
@@ -1353,7 +1350,6 @@ function asignarItemColumnaProd(item, columnas) {
 
     if (!next) return col.key;
 
-    // Si la siguiente columna es numérica y este texto es un número que cae cerca de ella, asignarlo allí
     if (next.esNumerica && esNumeroPuro) {
       const limiteNum = Math.min(next.x - 12, (col.xFin + next.x) / 2);
       if (itemMid >= limiteNum) continue;
@@ -1406,7 +1402,6 @@ function extraerPrecioInteligente(texto) {
     return { precio: limpiarNumero(mMoneda[1]), fragmento: mMoneda[0] };
   }
 
-  // Buscar par de precios (divisa + lista) en cualquier posición
   const par = extraerParPreciosDeTexto(texto);
   if (par) {
     return { precio: par.precioLista, fragmento: par.fragmento };
@@ -1446,7 +1441,9 @@ function parsearTextoProductoPdf(texto, categoriasDisponibles, categoriaPagina =
     textoSinCod = textoSinCod.replace(fragPrecio, ' ').replace(/\s+/g, ' ').trim();
   }
 
-  const mRef = textoSinCod.match(/\b([A-Z0-9]{2,6}-[A-Z0-9]{2,6}(?:-[A-Z0-9]{1,4})?|[A-Z]{1,4}\d{4,7}[A-Z0-9]*)\b/);
+  const mRef = textoSinCod.match(
+    /\b([A-Z0-9]{2,6}-[A-Z0-9]{2,6}(?:-[A-Z0-9]{1,4})?|[A-Z]{1,4}\d{4,7}[A-Z0-9]*)\b/
+  );
   const referencia = mRef ? mRef[1].toUpperCase() : '';
   if (mRef) {
     textoSinCod = textoSinCod.replace(mRef[0], ' ').replace(/\s+/g, ' ').trim();
@@ -1519,7 +1516,7 @@ export async function analizarCatalogoPdf(
       }
 
       const pagina = await pdf.getPage(p);
-      const viewport = pagina.getViewport({ scale: 1.5 });
+      const viewport = pagina.getViewport({ scale: 2.0 });
       let offCanvas = null;
 
       try {
@@ -1643,7 +1640,6 @@ export async function analizarCatalogoPdf(
             const ubic = String(celdas.ubicacion || '').trim();
             const stockStr = String(celdas.stock || '').trim();
 
-            // Recolectar todas las columnas de precio detectadas (ej: precio divisa y precio lista) y usar el precio lista (mayor)
             const preciosFila = Object.keys(celdas)
               .filter((k) => k === 'precio' || k.startsWith('precio_'))
               .map((k) => limpiarNumero(celdas[k]))
@@ -1654,12 +1650,17 @@ export async function analizarCatalogoPdf(
 
             const tieneStockValido = stockStr !== '' && /\d/.test(stockStr);
             const tienePrecioValido = precioVal > 0;
-            const esCodBasura = /^\d{1,3}$/.test(cod) && !tienePrecioValido && !tieneStockValido && nom.replace(/[^a-zA-Z]/g, '').length < 3;
+            const esCodBasura =
+              /^\d{1,3}$/.test(cod) &&
+              !tienePrecioValido &&
+              !tieneStockValido &&
+              nom.replace(/[^a-zA-Z]/g, '').length < 3;
             if (esCodBasura) continue;
 
             const ultimo = productosPagTabla[productosPagTabla.length - 1];
             const codValidoProducto =
-              Boolean(cod) && (!/^\d{1,3}$/.test(cod) || tienePrecioValido || tieneStockValido || nom.length >= 4);
+              Boolean(cod) &&
+              (!/^\d{1,3}$/.test(cod) || tienePrecioValido || tieneStockValido || nom.length >= 4);
 
             const iniciaNuevo =
               codValidoProducto ||
@@ -1702,7 +1703,6 @@ export async function analizarCatalogoPdf(
                 productosPagTabla.push(candidato);
               }
             } else {
-              // Continuación multilínea del nombre o datos faltantes
               if (nom) {
                 ultimo.nombre = `${ultimo.nombre} ${nom}`.replace(/\s+/g, ' ').trim();
               }
@@ -1749,7 +1749,11 @@ export async function analizarCatalogoPdf(
 
           for (const linea of lineas) {
             const t = linea.texto;
-            if (t.length < 4 || esFilaRuidoInventarioPdf(t) || /^(cat[áa]logo|lista de precios|\d+)$/i.test(t)) {
+            if (
+              t.length < 4 ||
+              esFilaRuidoInventarioPdf(t) ||
+              /^(cat[áa]logo|lista de precios|\d+)$/i.test(t)
+            ) {
               continue;
             }
 

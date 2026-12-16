@@ -1,12 +1,14 @@
-import { useState, useMemo, useRef } from 'react';
+import { useState, useMemo, useRef, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import {
   Plus, ArrowDownToLine, ArrowUpFromLine, PackagePlus, Pencil, Trash2, Check, X,
   Search, AlertCircle, CheckCircle2, Upload, Image as ImageIcon, FileSpreadsheet,
   Printer, Download, Car, Tag, Eye, MapPin, LayoutGrid, List, Sparkles,
-  Layers, Ruler, Sliders, Package, DollarSign, AlertTriangle,
+  Layers, Ruler, Sliders, Package, DollarSign, AlertTriangle, ChevronLeft, ChevronRight,
 } from 'lucide-react';
 import ImportadorCatalogo from './ImportadorCatalogo';
+
+const POR_PAGINA = 36;
 
 const CATEGORIAS_DEFAULT = [
   'Partes de Carros',
@@ -73,6 +75,7 @@ export default function Inventario({
   const [filtroCategoria, setFiltroCategoria] = useState('todas');
   const [filtroMarca, setFiltroMarca] = useState('todas');
   const [ordenarPor, setOrdenarPor] = useState('nombre');
+  const [paginaActual, setPaginaActual] = useState(1);
 
   const [mostrarFormulario, setMostrarFormulario] = useState(false);
   const [mostrarImportador, setMostrarImportador] = useState(false);
@@ -159,22 +162,16 @@ export default function Inventario({
 
   const productosFiltrados = useMemo(() => {
     const lista = productos.filter((p) => {
-      const specsTxt = (Array.isArray(p.especificaciones_extra) ? p.especificaciones_extra : [])
-        .map((s) => `${s.clave || ''} ${s.valor || ''}`)
-        .join(' ')
-        .toLowerCase();
-
       const coincideTexto =
         !texto ||
-        p.nombre.toLowerCase().includes(texto) ||
+        (p.nombre || '').toLowerCase().includes(texto) ||
         (p.codigo_interno || '').toLowerCase().includes(texto) ||
         (p.referencia || '').toLowerCase().includes(texto) ||
         (p.marca || '').toLowerCase().includes(texto) ||
         (p.categoria || '').toLowerCase().includes(texto) ||
         (p.vehiculos_compatibles || '').toLowerCase().includes(texto) ||
         (p.ubicacion || '').toLowerCase().includes(texto) ||
-        (p.descripcion || '').toLowerCase().includes(texto) ||
-        specsTxt.includes(texto);
+        (p.descripcion || '').toLowerCase().includes(texto);
 
       if (!coincideTexto) return false;
       if (filtroCategoria !== 'todas' && (p.categoria || '') !== filtroCategoria) return false;
@@ -192,14 +189,37 @@ export default function Inventario({
       if (ordenarPor === 'stock_desc') return b.stock - a.stock;
       if (ordenarPor === 'precio_asc') return Number(a.precio) - Number(b.precio);
       if (ordenarPor === 'precio_desc') return Number(b.precio) - Number(a.precio);
-      return a.nombre.localeCompare(b.nombre);
+      return (a.nombre || '').localeCompare(b.nombre || '');
     });
   }, [productos, texto, filtroCategoria, filtroMarca, filtroStock, ordenarPor]);
 
-  const totalDisponibles = productos.filter((p) => p.stock > p.stock_minimo).length;
-  const totalBajos = productos.filter((p) => p.stock > 0 && p.stock <= p.stock_minimo).length;
-  const totalAgotados = productos.filter((p) => p.stock === 0).length;
-  const valorInventario = productos.reduce((acc, p) => acc + Number(p.precio || 0) * Number(p.stock || 0), 0);
+  useEffect(() => {
+    setPaginaActual(1);
+  }, [texto, filtroCategoria, filtroMarca, filtroStock, ordenarPor, modoVista]);
+
+  const totalPaginas = Math.max(1, Math.ceil(productosFiltrados.length / POR_PAGINA));
+  const paginaSegura = Math.min(paginaActual, totalPaginas);
+
+  const productosPagina = useMemo(() => {
+    const ini = (paginaSegura - 1) * POR_PAGINA;
+    return productosFiltrados.slice(ini, ini + POR_PAGINA);
+  }, [productosFiltrados, paginaSegura]);
+
+  const estadisticasAlmacen = useMemo(() => {
+    let disponibles = 0;
+    let bajos = 0;
+    let agotados = 0;
+    let valor = 0;
+    for (const p of productos) {
+      const st = Number(p.stock || 0);
+      const minSt = Number(p.stock_minimo ?? 5);
+      if (st === 0) agotados += 1;
+      else if (st <= minSt) bajos += 1;
+      else disponibles += 1;
+      valor += Number(p.precio || 0) * st;
+    }
+    return { disponibles, bajos, agotados, valor };
+  }, [productos]);
 
   const guardarRapido = async (destinoForm = 'nuevo') => {
     const val = textoRapido.trim();
@@ -359,10 +379,13 @@ export default function Inventario({
     const res = await onRegistrarEntrada(
       entradaProd.id,
       cantidad,
-      motivoEntrada.trim() || 'Entrada de almacén'
+      motivoEntrada.trim() || 'Reposición de proveedor'
     );
     if (res?.ok) {
-      mostrarAviso('ok', `Se ingresaron +${cantidad} ${entradaProd.unidad_medida || 'uds'} a "${entradaProd.nombre}".`);
+      mostrarAviso(
+        'ok',
+        `Se ingresaron +${cantidad} ${entradaProd.unidad_medida || 'uds'} a "${entradaProd.nombre}".`
+      );
       setEntradaProd(null);
       setCantEntrada('');
       setMotivoEntrada('Reposición de proveedor');
@@ -442,20 +465,6 @@ export default function Inventario({
         vehiculos_compatibles: 'Toyota Corolla 2009-2016, Yaris, Aveo',
         ubicacion: 'Pasillo A - Estante 2',
         descripcion: 'Electrodo fino iridio, rosca 14mm',
-      },
-      {
-        codigo_interno: 'QUI-001',
-        nombre: 'Aceite Sintético 10W-30',
-        marca: 'Motul',
-        referencia: 'MOT-10W30-1L',
-        categoria: 'Productos Químicos',
-        unidad_medida: 'L',
-        precio: 14.0,
-        stock: 40,
-        stock_minimo: 8,
-        vehiculos_compatibles: 'Universal gasolina / motos 4T',
-        ubicacion: 'Pasillo C - Estante 1',
-        descripcion: 'Envase de 1 Litro, norma API SP',
       },
     ];
     const ws = XLSX.utils.json_to_sheet(ejemplo);
@@ -559,7 +568,7 @@ export default function Inventario({
           .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
           .card { border: 1px solid #cbd5e1; border-radius: 10px; padding: 12px; display: flex; gap: 12px; page-break-inside: avoid; }
           .img-box { width: 100px; height: 100px; border-radius: 8px; overflow: hidden; border: 1px solid #e2e8f0; flex-shrink: 0; display: flex; align-items: center; justify-content: center; background: #f8fafc; }
-          .img-box img { width: 100%; height: 100%; object-fit: cover; }
+          .img-box img { width: 100%; height: 100%; object-fit: contain; }
           .no-img { font-size: 10px; color: #94a3b8; font-weight: bold; }
           .info { flex: 1; min-width: 0; }
           .badges { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 5px; }
@@ -616,7 +625,7 @@ export default function Inventario({
     'w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500';
 
   return (
-    <div className="space-y-6 animate-fade-in">
+    <div className="space-y-6">
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
         <div>
           <h2 className="text-2xl font-extrabold text-slate-800 dark:text-white tracking-tight">
@@ -711,7 +720,9 @@ export default function Inventario({
               {esAdmin ? 'Valor Inventario' : 'Disponibles'}
             </p>
             <p className="text-xl font-extrabold text-emerald-600 dark:text-emerald-400 mt-0.5">
-              {esAdmin ? `$${valorInventario.toFixed(2)}` : `${totalDisponibles} ítems`}
+              {esAdmin
+                ? `$${estadisticasAlmacen.valor.toFixed(2)}`
+                : `${estadisticasAlmacen.disponibles} ítems`}
             </p>
           </div>
           <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400">
@@ -723,7 +734,7 @@ export default function Inventario({
           <div>
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Stock Bajo</p>
             <p className="text-xl font-extrabold text-amber-600 dark:text-amber-400 mt-0.5">
-              {totalBajos}
+              {estadisticasAlmacen.bajos}
             </p>
           </div>
           <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400">
@@ -735,7 +746,7 @@ export default function Inventario({
           <div>
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Agotados</p>
             <p className="text-xl font-extrabold text-rose-600 dark:text-rose-400 mt-0.5">
-              {totalAgotados}
+              {estadisticasAlmacen.agotados}
             </p>
           </div>
           <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400">
@@ -1040,10 +1051,10 @@ export default function Inventario({
                 autoFocus
                 placeholder={
                   agregandoRapido === 'categoria'
-                    ? 'Escribe la nueva categoría (ej: Accesorios 4x4, Carrocería, Latonería)...'
+                    ? 'Escribe la nueva categoría...'
                     : agregandoRapido === 'marca'
-                      ? 'Escribe la nueva marca (ej: Toyota Original, Denso, KYB)...'
-                      : 'Escribe la nueva unidad (ej: Paila 19L, Blíster x4)...'
+                      ? 'Escribe la nueva marca...'
+                      : 'Escribe la nueva unidad...'
                 }
                 value={textoRapido}
                 onChange={(e) => setTextoRapido(e.target.value)}
@@ -1148,7 +1159,7 @@ export default function Inventario({
                 <img
                   src={previewFoto}
                   alt="Vista previa"
-                  className="w-10 h-10 rounded-xl object-cover border border-slate-300 shrink-0"
+                  className="w-10 h-10 rounded-xl object-contain bg-white border border-slate-300 shrink-0"
                 />
               )}
             </div>
@@ -1310,25 +1321,19 @@ export default function Inventario({
       )}
 
       <div className="flex flex-wrap gap-2">
-        {['todas', ...categoriasLista].map((cat) => {
-          const count =
-            cat === 'todas'
-              ? productos.length
-              : productos.filter((p) => p.categoria === cat).length;
-          return (
-            <button
-              key={cat}
-              onClick={() => setFiltroCategoria(cat)}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
-                filtroCategoria === cat
-                  ? 'bg-amber-500 text-slate-950 shadow-sm'
-                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
-              }`}
-            >
-              {cat === 'todas' ? 'Todas' : cat} ({count})
-            </button>
-          );
-        })}
+        {['todas', ...categoriasLista].map((cat) => (
+          <button
+            key={cat}
+            onClick={() => setFiltroCategoria(cat)}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+              filtroCategoria === cat
+                ? 'bg-amber-500 text-slate-950 shadow-sm'
+                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            {cat === 'todas' ? `Todas (${productos.length})` : cat}
+          </button>
+        ))}
       </div>
 
       <div className="flex flex-col xl:flex-row gap-3 justify-between">
@@ -1424,7 +1429,7 @@ export default function Inventario({
       </div>
 
       {modoVista === 'tarjetas' ? (
-        productosFiltrados.length === 0 ? (
+        productosPagina.length === 0 ? (
           <div className="bg-white dark:bg-slate-900 p-12 rounded-2xl border border-slate-200 dark:border-slate-800 text-center space-y-2">
             <Package className="w-10 h-10 text-slate-300 dark:text-slate-700 mx-auto" />
             <p className="text-sm font-semibold text-slate-500">
@@ -1433,7 +1438,7 @@ export default function Inventario({
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-            {productosFiltrados.map((prod) => {
+            {productosPagina.map((prod) => {
               const precioUsd = Number(prod.precio);
               const precioBin = descBinance > 0 ? precioUsd * (1 - descBinance / 100) : precioUsd;
               const specs = Array.isArray(prod.especificaciones_extra)
@@ -1447,13 +1452,15 @@ export default function Inventario({
                 >
                   <div
                     onClick={() => setFichaProd(prod)}
-                    className="relative h-44 bg-slate-100 dark:bg-slate-950 flex items-center justify-center overflow-hidden cursor-pointer group"
+                    className="relative h-44 bg-white dark:bg-slate-950 p-2 flex items-center justify-center overflow-hidden cursor-pointer border-b border-slate-100 dark:border-slate-800"
                   >
                     {prod.foto_url ? (
                       <img
                         src={prod.foto_url}
                         alt={prod.nombre}
-                        className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+                        loading="lazy"
+                        decoding="async"
+                        className="max-w-full max-h-full object-contain"
                       />
                     ) : (
                       <ImageIcon className="w-12 h-12 text-slate-300 dark:text-slate-700" />
@@ -1474,7 +1481,7 @@ export default function Inventario({
                     </span>
 
                     {prod.codigo_interno && (
-                      <span className="absolute top-2.5 left-2.5 font-mono text-[10px] font-bold bg-slate-900/85 text-amber-400 px-2 py-0.5 rounded-md backdrop-blur-xs">
+                      <span className="absolute top-2.5 left-2.5 font-mono text-[10px] font-bold bg-slate-900/90 text-amber-400 px-2 py-0.5 rounded-md">
                         {prod.codigo_interno}
                       </span>
                     )}
@@ -1607,14 +1614,14 @@ export default function Inventario({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {productosFiltrados.length === 0 ? (
+                {productosPagina.length === 0 ? (
                   <tr>
                     <td colSpan="6" className="px-5 py-8 text-center text-slate-400">
                       No se encontraron productos con estos filtros.
                     </td>
                   </tr>
                 ) : (
-                  productosFiltrados.map((prod) => {
+                  productosPagina.map((prod) => {
                     const precioUsd = Number(prod.precio);
                     const precioBinance =
                       descBinance > 0 ? precioUsd * (1 - descBinance / 100) : precioUsd;
@@ -1634,7 +1641,9 @@ export default function Inventario({
                               <img
                                 src={prod.foto_url}
                                 alt={prod.nombre}
-                                className="w-12 h-12 rounded-xl object-cover border border-slate-200 dark:border-slate-700"
+                                loading="lazy"
+                                decoding="async"
+                                className="w-12 h-12 rounded-xl object-contain bg-white dark:bg-slate-950 p-0.5 border border-slate-200 dark:border-slate-700"
                               />
                             ) : (
                               <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400">
@@ -1782,6 +1791,55 @@ export default function Inventario({
         </div>
       )}
 
+      {totalPaginas > 1 && (
+        <div className="bg-white dark:bg-slate-900 px-4 py-3 rounded-2xl border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-slate-500 dark:text-slate-400">
+            Mostrando {(paginaSegura - 1) * POR_PAGINA + 1} -{' '}
+            {Math.min(paginaSegura * POR_PAGINA, productosFiltrados.length)} de{' '}
+            <strong className="text-slate-800 dark:text-white">{productosFiltrados.length}</strong>{' '}
+            producto(s)
+          </span>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={paginaSegura <= 1}
+              onClick={() => setPaginaActual(1)}
+              className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 disabled:opacity-40 cursor-pointer font-semibold"
+            >
+              Inicio
+            </button>
+            <button
+              type="button"
+              disabled={paginaSegura <= 1}
+              onClick={() => setPaginaActual((p) => Math.max(1, p - 1))}
+              className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 disabled:opacity-40 cursor-pointer"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <span className="font-bold px-2">
+              Pág. {paginaSegura} / {totalPaginas}
+            </span>
+            <button
+              type="button"
+              disabled={paginaSegura >= totalPaginas}
+              onClick={() => setPaginaActual((p) => Math.min(totalPaginas, p + 1))}
+              className="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 disabled:opacity-40 cursor-pointer"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={paginaSegura >= totalPaginas}
+              onClick={() => setPaginaActual(totalPaginas)}
+              className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 disabled:opacity-40 cursor-pointer font-semibold"
+            >
+              Fin
+            </button>
+          </div>
+        </div>
+      )}
+
       {esAdmin && (
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800">
@@ -1899,7 +1957,7 @@ export default function Inventario({
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5 p-5">
-              <div className="bg-slate-50 dark:bg-slate-950 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center justify-center min-h-60 overflow-hidden">
+              <div className="bg-white dark:bg-slate-950 p-3 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center justify-center min-h-60 overflow-hidden">
                 {fichaProd.foto_url ? (
                   <img
                     src={fichaProd.foto_url}
@@ -2187,7 +2245,7 @@ export default function Inventario({
                 <img
                   src={editPreviewFoto}
                   alt={editando.nombre}
-                  className="w-16 h-16 rounded-xl object-cover border border-slate-300"
+                  className="w-16 h-16 rounded-xl object-contain bg-white border border-slate-300"
                 />
               ) : (
                 <div className="w-16 h-16 rounded-xl bg-slate-200 dark:bg-slate-800 flex items-center justify-center text-slate-400">
@@ -2276,6 +2334,7 @@ export default function Inventario({
         }}
         categorias={categoriasLista}
         unidades={unidadesLista}
+        productosExistentes={productos}
         onImportarLote={onImportarProductosMasivo}
       />
     </div>

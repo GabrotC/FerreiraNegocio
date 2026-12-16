@@ -135,32 +135,58 @@ function vistaInicialPermitida(permisos, esAdmin) {
   return primera ? primera.vista : 'mis-ventas';
 }
 
-// Lee todos los registros de una tabla superando el límite de 1.000 filas de Supabase
+// Lee todos los registros superando el límite de 1.000 de Supabase usando bloques en paralelo
 async function cargarTablaPaginada(tabla, selectCols, filtros = {}, orden = 'id') {
   const TAMANO_PAG = 1000;
-  let desde = 0;
-  let acumulado = [];
 
-  while (true) {
+  const construirQuery = (desde, hasta, conConteo = false) => {
     let q = supabase
       .from(tabla)
-      .select(selectCols)
+      .select(selectCols, conConteo ? { count: 'exact' } : undefined)
       .order(orden, { ascending: true })
       .order('id', { ascending: true })
-      .range(desde, desde + TAMANO_PAG - 1);
+      .range(desde, hasta);
 
     Object.entries(filtros).forEach(([col, val]) => {
       q = q.eq(col, val);
     });
+    return q;
+  };
 
-    const { data, error } = await q;
-    if (error) return { data: acumulado.length > 0 ? acumulado : null, error };
-    if (!data || data.length === 0) break;
+  const primera = await construirQuery(0, TAMANO_PAG - 1, true);
+  if (primera.error || !primera.data) {
+    return { data: primera.data || null, error: primera.error };
+  }
 
+  if (primera.data.length < TAMANO_PAG) {
+    return { data: primera.data, error: null };
+  }
+
+  if (typeof primera.count === 'number' && primera.count > TAMANO_PAG) {
+    const total = Math.min(primera.count, 30000);
+    const promesas = [];
+    for (let desde = TAMANO_PAG; desde < total; desde += TAMANO_PAG) {
+      promesas.push(construirQuery(desde, desde + TAMANO_PAG - 1, false));
+    }
+    const resultados = await Promise.all(promesas);
+    let acumulado = [...primera.data];
+    for (const r of resultados) {
+      if (r.data && r.data.length > 0) {
+        acumulado = acumulado.concat(r.data);
+      }
+    }
+    return { data: acumulado, error: null };
+  }
+
+  // Respaldo secuencial si el conteo no viniera disponible
+  let acumulado = [...primera.data];
+  let desde = TAMANO_PAG;
+  while (desde < 30000) {
+    const { data, error } = await construirQuery(desde, desde + TAMANO_PAG - 1, false);
+    if (error || !data || data.length === 0) break;
     acumulado = acumulado.concat(data);
     if (data.length < TAMANO_PAG) break;
     desde += TAMANO_PAG;
-    if (desde >= 30000) break;
   }
 
   return { data: acumulado, error: null };
@@ -178,7 +204,8 @@ export default function App() {
   const [buscadorAbierto, setBuscadorAbierto] = useState(false);
 
   const pausarRealtimeRef = useRef(false);
-  const realtimeTimerRef = useRef(null);
+  const timersRealtimeRef = useRef({});
+  const ultimoSyncFocoRef = useRef(0);
 
   const [config, setConfig] = useState(() => {
     try {
@@ -335,7 +362,44 @@ export default function App() {
     }
   }, [perfil, vista, puede, permisos, esAdmin]);
 
-  const cargarDatos = useCallback(async () => {
+  // Carga separada 1: Productos y catálogos (solo se recarga si cambia inventario)
+  const cargarProductos = useCallback(async () => {
+    if (!perfil) return;
+    const [{ data: mrc }, { data: cats }, { data: unds }, { data: prods }] = await Promise.all([
+      supabase.from('marcas').select('*').order('nombre', { ascending: true }),
+      supabase.from('categorias').select('*').order('nombre', { ascending: true }),
+      supabase.from('unidades_medida').select('*').order('nombre', { ascending: true }),
+      cargarTablaPaginada('productos', '*', { activo: true }, 'nombre'),
+    ]);
+
+    if (mrc) setMarcas(mrc);
+    if (cats) setCategorias(cats);
+    if (unds) setUnidades(unds);
+    if (prods) setProductos(prods);
+  }, [perfil]);
+
+  // Carga separada 2: Clientes (solo se recarga si cambia el directorio de clientes)
+  const cargarClientes = useCallback(async () => {
+    if (!perfil) return;
+    const admin = perfil.rol === 'admin';
+    const perms = resolverPermisosDeRol(perfil.rol, rolesSistema);
+    const has = (m) => admin || Boolean(perms?.[m]);
+    const verClientesFull = has('clientes') || has('cobranzas') || has('rutas');
+    const colsClientes = verClientesFull
+      ? '*'
+      : 'id, codigo_interno, razon_social, zona, limite_credito, dias_credito_default';
+
+    const { data: clis } = await cargarTablaPaginada(
+      'clientes',
+      colsClientes,
+      { activo: true },
+      'razon_social'
+    );
+    if (clis) setClientes(clis);
+  }, [perfil, rolesSistema]);
+
+  // Carga separada 3: Datos operativos ligeros (ventas, cobranzas, bancos, tasas, rutas, etc.)
+  const cargarOperaciones = useCallback(async () => {
     if (!perfil) return;
     const admin = perfil.rol === 'admin';
     const perms = resolverPermisosDeRol(perfil.rol, rolesSistema);
@@ -343,17 +407,12 @@ export default function App() {
 
     const verTodasVentas =
       has('dashboard') || has('cobranzas') || has('comisiones') || has('rutas') || has('bancos');
-    const verClientesFull = has('clientes') || has('cobranzas') || has('rutas');
     const verPagosClientes = has('cobranzas') || has('comisiones') || has('bancos');
     const verPerfiles =
       has('usuarios') || has('dashboard') || has('comisiones') || has('cobranzas') || has('rutas');
     const verRutas = has('rutas');
     const verCompras = has('proveedores') || has('dashboard') || has('bancos');
     const verBancos = has('bancos');
-
-    const colsClientes = verClientesFull
-      ? '*'
-      : 'id, codigo_interno, razon_social, zona, limite_credito, dias_credito_default';
 
     const ventasQuery = supabase
       .from('ventas')
@@ -365,49 +424,8 @@ export default function App() {
       { data: cfg },
       { data: rolesData },
       { data: mtd },
-      { data: mrc },
-      { data: cats },
-      { data: unds },
-      { data: prods },
-      { data: clis },
       { data: vts },
       { data: credRes },
-    ] = await Promise.all([
-      supabase.from('configuracion_empresa').select('*').eq('id', 1).maybeSingle(),
-      supabase
-        .from('roles_sistema')
-        .select('*')
-        .order('es_sistema', { ascending: false })
-        .order('nombre', { ascending: true }),
-      supabase.from('metodos_pago').select('*').order('orden', { ascending: true }),
-      supabase.from('marcas').select('*').order('nombre', { ascending: true }),
-      supabase.from('categorias').select('*').order('nombre', { ascending: true }),
-      supabase.from('unidades_medida').select('*').order('nombre', { ascending: true }),
-      cargarTablaPaginada('productos', '*', { activo: true }, 'nombre'),
-      cargarTablaPaginada('clientes', colsClientes, { activo: true }, 'razon_social'),
-      ventasQuery,
-      supabase.rpc('resumen_credito_clientes'),
-    ]);
-
-    if (cfg) {
-      setConfig(cfg);
-      try {
-        localStorage.setItem('fn_config_empresa', JSON.stringify(cfg));
-      } catch {
-        // ignorar error de storage
-      }
-    }
-    if (rolesData) setRolesSistema(rolesData);
-    if (mtd) setMetodosPago(mtd);
-    if (mrc) setMarcas(mrc);
-    if (cats) setCategorias(cats);
-    if (unds) setUnidades(unds);
-    if (prods) setProductos(prods);
-    if (clis) setClientes(clis);
-    if (vts) setVentas(vts);
-    if (credRes) setEstadoCreditoClientes(credRes);
-
-    const [
       { data: pags },
       { data: movs },
       { data: users },
@@ -419,6 +437,15 @@ export default function App() {
       { data: ctasBanco },
       { data: movsBanco },
     ] = await Promise.all([
+      supabase.from('configuracion_empresa').select('*').eq('id', 1).maybeSingle(),
+      supabase
+        .from('roles_sistema')
+        .select('*')
+        .order('es_sistema', { ascending: false })
+        .order('nombre', { ascending: true }),
+      supabase.from('metodos_pago').select('*').order('orden', { ascending: true }),
+      ventasQuery,
+      supabase.rpc('resumen_credito_clientes'),
       verPagosClientes
         ? supabase
             .from('pagos_clientes')
@@ -518,6 +545,18 @@ export default function App() {
         : Promise.resolve({ data: null }),
     ]);
 
+    if (cfg) {
+      setConfig(cfg);
+      try {
+        localStorage.setItem('fn_config_empresa', JSON.stringify(cfg));
+      } catch {
+        // ignorar error de storage
+      }
+    }
+    if (rolesData) setRolesSistema(rolesData);
+    if (mtd) setMetodosPago(mtd);
+    if (vts) setVentas(vts);
+    if (credRes) setEstadoCreditoClientes(credRes);
     if (pags) setPagosClientes(pags);
     if (movs) setMovimientos(movs);
     if (users) setUsuarios(users);
@@ -530,76 +569,98 @@ export default function App() {
     if (movsBanco) setMovimientosBancarios(movsBanco);
   }, [perfil, rolesSistema]);
 
+  const cargarDatos = useCallback(async () => {
+    if (!perfil) return;
+    await Promise.all([cargarOperaciones(), cargarProductos(), cargarClientes()]);
+  }, [perfil, cargarOperaciones, cargarProductos, cargarClientes]);
+
+  const limpiarTimersRealtime = () => {
+    Object.values(timersRealtimeRef.current).forEach((t) => clearTimeout(t));
+    timersRealtimeRef.current = {};
+  };
+
   const programarRecargaRealtime = useCallback(
-    (incluirPerfil = false) => {
+    (canalTipo) => {
       if (pausarRealtimeRef.current) return;
-      if (realtimeTimerRef.current) clearTimeout(realtimeTimerRef.current);
-      realtimeTimerRef.current = setTimeout(() => {
+      if (timersRealtimeRef.current[canalTipo]) {
+        clearTimeout(timersRealtimeRef.current[canalTipo]);
+      }
+      const espera = canalTipo === 'productos' || canalTipo === 'clientes' ? 1400 : 900;
+      timersRealtimeRef.current[canalTipo] = setTimeout(() => {
         if (pausarRealtimeRef.current) return;
-        if (incluirPerfil) cargarPerfil();
-        cargarDatos();
-      }, 900);
+        if (canalTipo === 'productos') cargarProductos();
+        else if (canalTipo === 'clientes') cargarClientes();
+        else if (canalTipo === 'perfil') {
+          cargarPerfil();
+          cargarOperaciones();
+        } else {
+          cargarOperaciones();
+        }
+      }, espera);
     },
-    [cargarDatos, cargarPerfil]
+    [cargarProductos, cargarClientes, cargarOperaciones, cargarPerfil]
   );
 
   useEffect(() => {
     if (!perfil) return;
     cargarDatos();
 
-    const onCambio = () => programarRecargaRealtime(false);
-    const onCambioPerfil = () => programarRecargaRealtime(true);
+    const onProd = () => programarRecargaRealtime('productos');
+    const onCli = () => programarRecargaRealtime('clientes');
+    const onOps = () => programarRecargaRealtime('operaciones');
+    const onPerfil = () => programarRecargaRealtime('perfil');
 
     const canal = supabase
       .channel('chispa-speed-realtime-enterprise')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'productos' }, onCambio)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'marcas' }, onCambio)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'categorias' }, onCambio)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'unidades_medida' }, onCambio)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'clientes' }, onCambio)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'pagos_clientes' }, onCambio)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'configuracion_empresa' }, onCambio)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'metodos_pago' }, onCambio)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'ventas' }, onCambio)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'detalle_ventas' }, onCambio)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'movimientos_inventario' }, onCambio)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'rutas' }, onCambio)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'ruta_paradas' }, onCambio)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'guias_despacho' }, onCambio)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'proveedores' }, onCambio)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'compras_proveedores' }, onCambio)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'pagos_proveedores' }, onCambio)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'cuentas_bancarias' }, onCambio)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'movimientos_bancarios' }, onCambio)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'roles_sistema' }, onCambioPerfil)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'perfiles' }, onCambioPerfil)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'productos' }, onProd)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'marcas' }, onProd)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'categorias' }, onProd)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'unidades_medida' }, onProd)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'clientes' }, onCli)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'pagos_clientes' }, onOps)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'configuracion_empresa' }, onOps)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'metodos_pago' }, onOps)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'ventas' }, onOps)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'detalle_ventas' }, onOps)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'movimientos_inventario' }, onOps)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'rutas' }, onOps)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'ruta_paradas' }, onOps)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'guias_despacho' }, onOps)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'proveedores' }, onOps)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'compras_proveedores' }, onOps)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'pagos_proveedores' }, onOps)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'cuentas_bancarias' }, onOps)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'movimientos_bancarios' }, onOps)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'roles_sistema' }, onPerfil)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'perfiles' }, onPerfil)
       .subscribe();
 
     return () => {
-      if (realtimeTimerRef.current) clearTimeout(realtimeTimerRef.current);
+      limpiarTimersRealtime();
       supabase.removeChannel(canal);
     };
   }, [perfil, cargarDatos, programarRecargaRealtime]);
 
+  // Al volver a la pestaña, solo refrescar operaciones ligeras y máximo cada 30 segundos
   useEffect(() => {
     if (!perfil) return;
+    const syncSuave = () => {
+      if (pausarRealtimeRef.current) return;
+      const ahora = Date.now();
+      if (ahora - ultimoSyncFocoRef.current < 30000) return;
+      ultimoSyncFocoRef.current = ahora;
+      cargarOperaciones();
+    };
     const alVolver = () => {
-      if (document.visibilityState === 'visible' && !pausarRealtimeRef.current) {
-        cargarDatos();
-      }
+      if (document.visibilityState === 'visible') syncSuave();
     };
-    const alFoco = () => {
-      if (!pausarRealtimeRef.current) cargarDatos();
-    };
-    window.addEventListener('focus', alFoco);
-    window.addEventListener('online', alFoco);
+    window.addEventListener('online', syncSuave);
     document.addEventListener('visibilitychange', alVolver);
     return () => {
-      window.removeEventListener('focus', alFoco);
-      window.removeEventListener('online', alFoco);
+      window.removeEventListener('online', syncSuave);
       document.removeEventListener('visibilitychange', alVolver);
     };
-  }, [perfil, cargarDatos]);
+  }, [perfil, cargarOperaciones]);
 
   const pedidosEnColaCount = useMemo(
     () => ventas.filter((v) => v.estado === 'en_cola').length,
@@ -702,21 +763,24 @@ export default function App() {
       .eq('id', ventaId)
       .maybeSingle();
 
-    await cargarDatos();
+    await Promise.all([
+      cargarOperaciones(),
+      aprobarInmediato ? cargarProductos() : Promise.resolve(),
+    ]);
     return { ok: true, ventaId, venta: ventaCompleta };
   };
 
   const enviarPresupuestoACola = async (ventaId) => {
     const { error } = await supabase.rpc('enviar_presupuesto_a_cola', { p_venta_id: ventaId });
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarOperaciones();
     return { ok: true };
   };
 
   const aprobarPedido = async (ventaId) => {
     const { error } = await supabase.rpc('aprobar_pedido', { p_venta_id: ventaId });
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await Promise.all([cargarOperaciones(), cargarProductos()]);
     return { ok: true };
   };
 
@@ -726,7 +790,7 @@ export default function App() {
       p_motivo: motivo,
     });
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarOperaciones();
     return { ok: true };
   };
 
@@ -736,7 +800,10 @@ export default function App() {
       p_devolver_stock: devolverStock,
     });
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await Promise.all([
+      cargarOperaciones(),
+      devolverStock ? cargarProductos() : Promise.resolve(),
+    ]);
     return { ok: true };
   };
 
@@ -754,7 +821,7 @@ export default function App() {
       { ...datos, documento_rif_url: docUrl, documento_rif_nombre: docNombre },
     ]);
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarClientes();
     return { ok: true };
   };
 
@@ -779,22 +846,21 @@ export default function App() {
       .eq('id', id);
 
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarClientes();
     return { ok: true };
   };
 
   const eliminarCliente = async (id) => {
     await supabase.from('clientes').update({ activo: false }).eq('id', id);
-    await cargarDatos();
+    await cargarClientes();
   };
 
-  // Carga masiva optimizada para 5.000+ clientes: pausa Realtime, sube por bloques con reintento y recarga al final
   const importarClientesMasivo = async (loteCompleto, onProgreso) => {
     const total = Array.isArray(loteCompleto) ? loteCompleto.length : 0;
     if (total === 0) return { ok: true, importados: 0, fallidos: 0 };
 
     pausarRealtimeRef.current = true;
-    if (realtimeTimerRef.current) clearTimeout(realtimeTimerRef.current);
+    limpiarTimersRealtime();
 
     const TAMANO_LOTE = 150;
     let procesados = 0;
@@ -871,7 +937,7 @@ export default function App() {
         });
       }
 
-      await cargarDatos();
+      await cargarClientes();
 
       if (importados === 0 && fallidos > 0) {
         return { ok: false, error: ultimoError || 'No se pudo importar ningún cliente.' };
@@ -909,71 +975,71 @@ export default function App() {
       p_comprobante_url: comprobanteUrl,
     });
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarOperaciones();
     return { ok: true };
   };
 
   const crearRuta = async (datos) => {
     const { error } = await supabase.from('rutas').insert([datos]);
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarOperaciones();
     return { ok: true };
   };
 
   const actualizarEstadoRuta = async (rutaId, estado) => {
     await supabase.from('rutas').update({ estado }).eq('id', rutaId);
-    await cargarDatos();
+    await cargarOperaciones();
   };
 
   const eliminarRuta = async (rutaId) => {
     await supabase.from('rutas').delete().eq('id', rutaId);
-    await cargarDatos();
+    await cargarOperaciones();
   };
 
   const agregarParadaRuta = async (datos) => {
     const { error } = await supabase.from('ruta_paradas').insert([datos]);
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarOperaciones();
     return { ok: true };
   };
 
   const toggleParadaVisitada = async (paradaId, visitado) => {
     await supabase.from('ruta_paradas').update({ visitado }).eq('id', paradaId);
-    await cargarDatos();
+    await cargarOperaciones();
   };
 
   const eliminarParadaRuta = async (paradaId) => {
     await supabase.from('ruta_paradas').delete().eq('id', paradaId);
-    await cargarDatos();
+    await cargarOperaciones();
   };
 
   const crearGuiaDespacho = async (datos) => {
     const { error } = await supabase.from('guias_despacho').insert([datos]);
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarOperaciones();
     return { ok: true };
   };
 
   const actualizarEstadoGuia = async (guiaId, estado) => {
     await supabase.from('guias_despacho').update({ estado }).eq('id', guiaId);
-    await cargarDatos();
+    await cargarOperaciones();
   };
 
   const eliminarGuiaDespacho = async (guiaId) => {
     await supabase.from('guias_despacho').delete().eq('id', guiaId);
-    await cargarDatos();
+    await cargarOperaciones();
   };
 
   const crearProveedor = async (datos) => {
     const { error } = await supabase.from('proveedores').insert([datos]);
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarOperaciones();
     return { ok: true };
   };
 
   const eliminarProveedor = async (id) => {
     await supabase.from('proveedores').update({ activo: false }).eq('id', id);
-    await cargarDatos();
+    await cargarOperaciones();
   };
 
   const crearCompraProveedor = async ({
@@ -1023,13 +1089,13 @@ export default function App() {
       if (errPago) return { ok: false, error: errPago.message };
     }
 
-    await cargarDatos();
+    await cargarOperaciones();
     return { ok: true };
   };
 
   const eliminarCompraProveedor = async (compraId) => {
     await supabase.from('compras_proveedores').delete().eq('id', compraId);
-    await cargarDatos();
+    await cargarOperaciones();
   };
 
   const registrarPagoProveedor = async ({
@@ -1049,7 +1115,7 @@ export default function App() {
       p_notas: notas,
     });
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarOperaciones();
     return { ok: true };
   };
 
@@ -1059,13 +1125,13 @@ export default function App() {
   const crearCuentaBancaria = async (datos) => {
     const { error } = await supabase.from('cuentas_bancarias').insert([datos]);
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarOperaciones();
     return { ok: true };
   };
 
   const desactivarCuentaBancaria = async (id) => {
     await supabase.from('cuentas_bancarias').update({ activa: false }).eq('id', id);
-    await cargarDatos();
+    await cargarOperaciones();
   };
 
   const registrarMovimientoBancario = async (datos) => {
@@ -1076,13 +1142,13 @@ export default function App() {
       },
     ]);
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarOperaciones();
     return { ok: true };
   };
 
   const toggleConciliadoMovimiento = async (id, conciliado) => {
     await supabase.from('movimientos_bancarios').update({ conciliado }).eq('id', id);
-    await cargarDatos();
+    await cargarOperaciones();
   };
 
   const conciliarLoteMovimientos = async (ids, conciliado = true) => {
@@ -1091,13 +1157,13 @@ export default function App() {
       .update({ conciliado })
       .in('id', ids);
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarOperaciones();
     return { ok: true };
   };
 
   const eliminarMovimientoBancario = async (id) => {
     await supabase.from('movimientos_bancarios').delete().eq('id', id);
-    await cargarDatos();
+    await cargarOperaciones();
   };
 
   // ===========================================================================
@@ -1109,14 +1175,14 @@ export default function App() {
       .update({ ...campos, updated_at: new Date().toISOString() })
       .eq('id', 1);
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarOperaciones();
     return { ok: true };
   };
 
   const actualizarMetodo = async (id, campos) => {
     const { error } = await supabase.from('metodos_pago').update(campos).eq('id', id);
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarOperaciones();
     return { ok: true };
   };
 
@@ -1125,49 +1191,49 @@ export default function App() {
       .from('metodos_pago')
       .insert([{ nombre, descuento_pct, orden: metodosPago.length + 1 }]);
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarOperaciones();
     return { ok: true };
   };
 
   const eliminarMetodo = async (id) => {
     await supabase.from('metodos_pago').delete().eq('id', id);
-    await cargarDatos();
+    await cargarOperaciones();
   };
 
   const crearMarca = async (nombre) => {
     const { error } = await supabase.from('marcas').insert([{ nombre }]);
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarProductos();
     return { ok: true };
   };
 
   const eliminarMarca = async (id) => {
     await supabase.from('marcas').delete().eq('id', id);
-    await cargarDatos();
+    await cargarProductos();
   };
 
   const crearCategoria = async (nombre) => {
     const { error } = await supabase.from('categorias').insert([{ nombre }]);
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarProductos();
     return { ok: true };
   };
 
   const eliminarCategoria = async (id) => {
     await supabase.from('categorias').delete().eq('id', id);
-    await cargarDatos();
+    await cargarProductos();
   };
 
   const crearUnidad = async (nombre) => {
     const { error } = await supabase.from('unidades_medida').insert([{ nombre }]);
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarProductos();
     return { ok: true };
   };
 
   const eliminarUnidad = async (id) => {
     await supabase.from('unidades_medida').delete().eq('id', id);
-    await cargarDatos();
+    await cargarProductos();
   };
 
   const crearProducto = async ({
@@ -1227,14 +1293,13 @@ export default function App() {
       });
       if (errStock) return { ok: false, error: errStock.message };
     }
-    await cargarDatos();
+    await cargarProductos();
     return { ok: true };
   };
 
-  // Sincronización multi-PDF/Excel: actualiza existentes (reemplazando stock, precio y foto) e inserta nuevos
   const importarProductosMasivo = async (lote, onProgreso) => {
     pausarRealtimeRef.current = true;
-    if (realtimeTimerRef.current) clearTimeout(realtimeTimerRef.current);
+    limpiarTimersRealtime();
 
     const normClave = (s) => String(s || '').toUpperCase().replace(/\s+/g, '').trim();
     const normNombre = (s) =>
@@ -1471,7 +1536,6 @@ export default function App() {
         if (!error) {
           insertados += chunk.length;
         } else {
-          // Respaldo por sub-lotes si algún registro puntual falla
           for (let j = 0; j < chunk.length; j += 10) {
             const sub = chunk.slice(j, j + 10);
             const { error: errSub } = await supabase.from('productos').insert(sub);
@@ -1491,7 +1555,7 @@ export default function App() {
       if (onProgreso) {
         onProgreso(lote.length, lote.length, 'Sincronizando inventario completo...');
       }
-      await cargarDatos();
+      await cargarProductos();
 
       const partes = [];
       if (insertados > 0) partes.push(`${insertados} nuevo(s)`);
@@ -1533,13 +1597,13 @@ export default function App() {
       .eq('id', id);
 
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarProductos();
     return { ok: true };
   };
 
   const desactivarProducto = async (id) => {
     await supabase.from('productos').update({ activo: false }).eq('id', id);
-    await cargarDatos();
+    await cargarProductos();
   };
 
   const registrarEntrada = async (productoId, cantidad, motivo) => {
@@ -1549,7 +1613,7 @@ export default function App() {
       p_motivo: motivo,
     });
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await Promise.all([cargarProductos(), cargarOperaciones()]);
     return { ok: true };
   };
 
@@ -1558,7 +1622,7 @@ export default function App() {
       p_movimiento_id: movimientoId,
     });
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await Promise.all([cargarProductos(), cargarOperaciones()]);
     return { ok: true };
   };
 
@@ -1581,7 +1645,7 @@ export default function App() {
       if (errRol) return { ok: false, error: errRol.message };
     }
 
-    await cargarDatos();
+    await cargarOperaciones();
     return { ok: true };
   };
 
@@ -1591,7 +1655,7 @@ export default function App() {
       p_rol: nuevoRol,
     });
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarOperaciones();
     return { ok: true };
   };
 
@@ -1606,7 +1670,7 @@ export default function App() {
       },
     ]);
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarOperaciones();
     return { ok: true };
   };
 
@@ -1621,14 +1685,14 @@ export default function App() {
       })
       .eq('id', id);
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarOperaciones();
     return { ok: true };
   };
 
   const eliminarRol = async (id) => {
     const { error } = await supabase.from('roles_sistema').delete().eq('id', id);
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarOperaciones();
     return { ok: true };
   };
 
@@ -1638,7 +1702,7 @@ export default function App() {
       .update({ codigo_interno: codigo })
       .eq('id', userId);
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarOperaciones();
     return { ok: true };
   };
 
@@ -1657,7 +1721,7 @@ export default function App() {
       p_activo: activo,
     });
     if (error) return { ok: false, error: error.message };
-    await cargarDatos();
+    await cargarOperaciones();
     return { ok: true };
   };
 
@@ -1810,6 +1874,7 @@ export default function App() {
               <Package className="w-4 h-4" />
               {esAdmin ? 'Inventario y Catálogo' : 'Catálogo e Inventario'}
             </span>
+            <span className="text-[11px] opacity-70">{productos.length}</span>
           </button>
         )}
 

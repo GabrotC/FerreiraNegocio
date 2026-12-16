@@ -1,10 +1,12 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import {
   Search, ShoppingCart, Plus, Minus, Trash2, CheckCircle2, AlertCircle,
   Image as ImageIcon, X, FileText, Send, ShieldAlert, Car, CheckCheck,
-  Percent, Printer, Zap, Building2, Clock, UserCheck,
+  Percent, Printer, Zap, Building2, Clock, UserCheck, ChevronLeft, ChevronRight,
 } from 'lucide-react';
 import { imprimirDocumento } from '../lib/documentosPrint';
+
+const POR_PAGINA_POS = 30;
 
 export default function PuntoVenta({
   esAdmin,
@@ -23,6 +25,7 @@ export default function PuntoVenta({
   const [busqueda, setBusqueda] = useState('');
   const [filtroMarca, setFiltroMarca] = useState('todas');
   const [filtroCategoria, setFiltroCategoria] = useState('todas');
+  const [paginaPos, setPaginaPos] = useState(1);
   const [carrito, setCarrito] = useState([]);
 
   const [nombreCompradorRapido, setNombreCompradorRapido] = useState('');
@@ -145,28 +148,35 @@ export default function PuntoVenta({
   };
 
   const q = busqueda.trim().toLowerCase();
-  const productosFiltrados = productos.filter((p) => {
-    const specsTxt = (Array.isArray(p.especificaciones_extra) ? p.especificaciones_extra : [])
-      .map((s) => `${s.clave || ''} ${s.valor || ''}`)
-      .join(' ')
-      .toLowerCase();
+  const productosFiltrados = useMemo(() => {
+    return productos.filter((p) => {
+      const coincideTexto =
+        !q ||
+        (p.nombre || '').toLowerCase().includes(q) ||
+        (p.codigo_interno || '').toLowerCase().includes(q) ||
+        (p.referencia || '').toLowerCase().includes(q) ||
+        (p.marca || '').toLowerCase().includes(q) ||
+        (p.categoria || '').toLowerCase().includes(q) ||
+        (p.vehiculos_compatibles || '').toLowerCase().includes(q) ||
+        (p.descripcion || '').toLowerCase().includes(q);
 
-    const coincideTexto =
-      !q ||
-      p.nombre.toLowerCase().includes(q) ||
-      (p.codigo_interno || '').toLowerCase().includes(q) ||
-      (p.referencia || '').toLowerCase().includes(q) ||
-      (p.marca || '').toLowerCase().includes(q) ||
-      (p.categoria || '').toLowerCase().includes(q) ||
-      (p.vehiculos_compatibles || '').toLowerCase().includes(q) ||
-      (p.descripcion || '').toLowerCase().includes(q) ||
-      specsTxt.includes(q);
+      if (!coincideTexto) return false;
+      if (filtroMarca !== 'todas' && (p.marca || '').trim() !== filtroMarca) return false;
+      if (filtroCategoria !== 'todas' && (p.categoria || '').trim() !== filtroCategoria) return false;
+      return true;
+    });
+  }, [productos, q, filtroMarca, filtroCategoria]);
 
-    if (!coincideTexto) return false;
-    if (filtroMarca !== 'todas' && (p.marca || '').trim() !== filtroMarca) return false;
-    if (filtroCategoria !== 'todas' && (p.categoria || '').trim() !== filtroCategoria) return false;
-    return true;
-  });
+  useEffect(() => {
+    setPaginaPos(1);
+  }, [q, filtroMarca, filtroCategoria]);
+
+  const totalPagsPos = Math.max(1, Math.ceil(productosFiltrados.length / POR_PAGINA_POS));
+  const pagPosSegura = Math.min(paginaPos, totalPagsPos);
+  const productosPosPagina = useMemo(() => {
+    const ini = (pagPosSegura - 1) * POR_PAGINA_POS;
+    return productosFiltrados.slice(ini, ini + POR_PAGINA_POS);
+  }, [productosFiltrados, pagPosSegura]);
 
   const agregarAlCarrito = (producto) => {
     if (!esPresupuesto && producto.stock <= 0) return;
@@ -232,7 +242,8 @@ export default function PuntoVenta({
     if (!esRapida && !clienteId) {
       setMensaje({
         tipo: 'error',
-        texto: 'Selecciona un cliente habitual de la lista (o cambia al menú "Venta Rápida" para una persona no registrada).',
+        texto:
+          'Selecciona un cliente habitual de la lista (o cambia al menú "Venta Rápida" para una persona no registrada).',
         ventaCreada: null,
       });
       return;
@@ -243,7 +254,9 @@ export default function PuntoVenta({
 
     const obsFinal = esRapida
       ? [
-          nombreCompradorRapido.trim() ? `Comprador mostrador: ${nombreCompradorRapido.trim()}` : 'Venta rápida mostrador',
+          nombreCompradorRapido.trim()
+            ? `Comprador mostrador: ${nombreCompradorRapido.trim()}`
+            : 'Venta rápida mostrador',
           observaciones.trim(),
         ]
           .filter(Boolean)
@@ -285,7 +298,11 @@ export default function PuntoVenta({
         ventaCreada: res.venta || null,
       });
     } else {
-      setMensaje({ tipo: 'error', texto: res.error || 'Error al procesar la venta', ventaCreada: null });
+      setMensaje({
+        tipo: 'error',
+        texto: res.error || 'Error al procesar la venta',
+        ventaCreada: null,
+      });
     }
     setProcesando(false);
   };
@@ -294,7 +311,7 @@ export default function PuntoVenta({
     'w-full px-3 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500';
 
   return (
-    <div className="space-y-6 animate-fade-in">
+    <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h2 className="text-2xl font-extrabold text-slate-800 dark:text-white tracking-tight">
@@ -426,13 +443,13 @@ export default function PuntoVenta({
             </select>
           </div>
 
-          {productosFiltrados.length === 0 ? (
+          {productosPosPagina.length === 0 ? (
             <div className="bg-white dark:bg-slate-900 p-10 rounded-2xl border border-slate-200 dark:border-slate-800 text-center text-sm text-slate-400">
               No se encontraron repuestos con ese criterio.
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {productosFiltrados.map((prod) => {
+              {productosPosPagina.map((prod) => {
                 const enCarrito = carrito.find((i) => i.producto.id === prod.id)?.cantidad || 0;
                 const disponible = prod.stock - enCarrito;
                 const agotado = prod.stock === 0;
@@ -457,13 +474,15 @@ export default function PuntoVenta({
                         <button
                           type="button"
                           onClick={() => setFotoAmpliada(prod)}
-                          className="shrink-0 cursor-pointer"
+                          className="w-16 h-16 rounded-xl bg-white dark:bg-slate-950 p-1 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0 cursor-pointer overflow-hidden"
                           title="Ampliar foto"
                         >
                           <img
                             src={prod.foto_url}
                             alt={prod.nombre}
-                            className="w-16 h-16 rounded-xl object-cover border border-slate-200 dark:border-slate-700 hover:opacity-85 transition"
+                            loading="lazy"
+                            decoding="async"
+                            className="max-w-full max-h-full object-contain"
                           />
                         </button>
                       ) : (
@@ -559,6 +578,37 @@ export default function PuntoVenta({
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {totalPagsPos > 1 && (
+            <div className="bg-white dark:bg-slate-900 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
+              <span className="text-slate-500">
+                Mostrando {(pagPosSegura - 1) * POR_PAGINA_POS + 1} -{' '}
+                {Math.min(pagPosSegura * POR_PAGINA_POS, productosFiltrados.length)} de{' '}
+                <strong>{productosFiltrados.length}</strong>
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={pagPosSegura <= 1}
+                  onClick={() => setPaginaPos((p) => Math.max(1, p - 1))}
+                  className="p-1 rounded-lg bg-slate-100 dark:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <span className="font-bold px-2">
+                  {pagPosSegura} / {totalPagsPos}
+                </span>
+                <button
+                  type="button"
+                  disabled={pagPosSegura >= totalPagsPos}
+                  onClick={() => setPaginaPos((p) => Math.min(totalPagsPos, p + 1))}
+                  className="p-1 rounded-lg bg-slate-100 dark:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -673,7 +723,8 @@ export default function PuntoVenta({
                     <div className="text-[11px] px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 font-semibold flex items-center gap-1.5">
                       {estadoCreditoCliente.vencidas > 0 ? (
                         <span className="text-rose-600 dark:text-rose-400">
-                          Cuota vencida ({estadoCreditoCliente.maxMora}d mora) · Requiere permiso del Admin
+                          Cuota vencida ({estadoCreditoCliente.maxMora}d mora) · Requiere permiso del
+                          Admin
                         </span>
                       ) : estadoCreditoCliente.limite <= 0 || estadoCreditoCliente.disponible <= 0 ? (
                         <span className="text-amber-600 dark:text-amber-400">
@@ -861,7 +912,9 @@ export default function PuntoVenta({
             </div>
             {descMetodoPct > 0 && (
               <div className="flex justify-between text-amber-700 dark:text-amber-400">
-                <span>Desc. {metodoSeleccionadoObj?.nombre} ({descMetodoPct}%)</span>
+                <span>
+                  Desc. {metodoSeleccionadoObj?.nombre} ({descMetodoPct}%)
+                </span>
                 <span>-${((subtotalCarrito * descMetodoPct) / 100).toFixed(2)}</span>
               </div>
             )}
@@ -947,7 +1000,7 @@ export default function PuntoVenta({
             <img
               src={fotoAmpliada.foto_url}
               alt={fotoAmpliada.nombre}
-              className="w-full max-h-[70vh] object-contain bg-slate-50 dark:bg-slate-950"
+              className="w-full max-h-[70vh] object-contain bg-white dark:bg-slate-950 p-3"
             />
             {fotoAmpliada.vehiculos_compatibles && (
               <div className="px-4 py-2.5 text-xs text-indigo-700 dark:text-indigo-300 border-t border-slate-200 dark:border-slate-800">

@@ -49,8 +49,8 @@ const ALIAS_COLUMNAS = {
     'precio unitario', 'precio lista', 'usd', 'costo', 'monto', 'price', 'divisa', 'precio ($)',
   ],
   stock: [
-    'stock', 'existencia', 'existencias', 'cantidad', 'cant', 'cant.', 'disponible',
-    'disponibilidad', 'inventario', 'qty', 'saldo', 'unidades',
+    'stock', 'existencia', 'existencias', 'exist', 'exist.', 'cantidad', 'cant', 'cant.',
+    'disponible', 'disponibilidad', 'disp', 'disp.', 'inventario', 'qty', 'saldo', 'unidades', 'unds',
   ],
   stock_minimo: [
     'stock_minimo', 'stock minimo', 'minimo', 'min', 'alerta', 'stock alerta',
@@ -79,6 +79,13 @@ export function normalizarTexto(str) {
     .toLowerCase()
     .replace(/[^a-z0-9\s/_.-]/g, ' ')
     .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function normalizarCodigoClave(str) {
+  return String(str || '')
+    .toUpperCase()
+    .replace(/\s+/g, '')
     .trim();
 }
 
@@ -127,17 +134,13 @@ export function detectarCategoriaPorTexto(texto, categoriasDisponibles = [], cod
     return catsLimpias.find((c) => /moto/i.test(c)) || 'Partes de Motos';
   }
   if (/\b(aceite|lubricante|refrigerante|coolant|liga|limpiador|aditivo|grasa|spray|silicon|wd40|10w|15w|20w|5w|sae|dot3|dot4|atf|quimico|filtro)\b/.test(t)) {
-    return (
-      catsLimpias.find((c) => /quimic|lubric|filtro/i.test(c)) || 'Productos Químicos'
-    );
+    return catsLimpias.find((c) => /quimic|lubric|filtro/i.test(c)) || 'Productos Químicos';
   }
   if (/\b(bujia|bobina|alternador|arranque|sensor|fusible|rele|relay|bombillo|led|faro|bateria|cable bujia|switch|electroventilador|regulador|estator|cdi|electric|corneta|pito)\b/.test(t)) {
     return catsLimpias.find((c) => /electr/i.test(c)) || 'Partes Eléctricas';
   }
   if (/\b(pastilla|banda freno|disco freno|amortiguador|meseta|terminal|rotula|munon|buje|espiral|freno|suspension|tripode|punta tripoide)\b/.test(t)) {
-    return (
-      catsLimpias.find((c) => /freno|suspens|mecan/i.test(c)) || 'Frenos y Suspensión'
-    );
+    return catsLimpias.find((c) => /freno|suspens|mecan/i.test(c)) || 'Frenos y Suspensión';
   }
   if (/\b(correa|empaque|empacadura|piston|anillo|valvula|bomba agua|bomba gasolina|termostato|radiador|estopera|rolinera|rodamiento|kit tiempo|tensor|clutch|croche|mecan)\b/.test(t)) {
     return catsLimpias.find((c) => /mecan|carro/i.test(c)) || 'Partes Mecánicas';
@@ -223,6 +226,155 @@ export function autoDetectarMapeo(encabezados) {
   }
 
   return mapeo;
+}
+
+// ============================================================================
+// FUSIÓN DE MÚLTIPLES ARCHIVOS (EJ: PDF 1 FOTOS/PRECIOS + PDF 2 STOCK)
+// Y CRUCE AUTOMÁTICO CONTRA EL INVENTARIO EXISTENTE EN SUPABASE
+// ============================================================================
+export function fusionarLotesProductos(listaBase = [], listaNueva = []) {
+  const resultado = (listaBase || []).map((it) => ({ ...it }));
+  const idxPorCodigo = new Map();
+  const idxPorRef = new Map();
+  const idxPorNombre = new Map();
+
+  const registrarIndices = (item, idx) => {
+    const cod = normalizarCodigoClave(item.codigo_interno);
+    const ref = normalizarCodigoClave(item.referencia);
+    const nom = normalizarTexto(item.nombre);
+    if (cod && !/^PDF-P\d+/i.test(cod) && !idxPorCodigo.has(cod)) idxPorCodigo.set(cod, idx);
+    if (ref && ref.length >= 4 && !idxPorRef.has(ref)) idxPorRef.set(ref, idx);
+    if (nom && nom.length >= 5 && !idxPorNombre.has(nom)) idxPorNombre.set(nom, idx);
+  };
+
+  resultado.forEach(registrarIndices);
+
+  for (const nuevo of listaNueva || []) {
+    const cod = normalizarCodigoClave(nuevo.codigo_interno);
+    const ref = normalizarCodigoClave(nuevo.referencia);
+    const nom = normalizarTexto(nuevo.nombre);
+
+    let matchIdx = -1;
+    if (cod && !/^PDF-P\d+/i.test(cod) && idxPorCodigo.has(cod)) {
+      matchIdx = idxPorCodigo.get(cod);
+    } else if (ref && ref.length >= 4 && idxPorRef.has(ref)) {
+      matchIdx = idxPorRef.get(ref);
+    } else if (cod && cod.length >= 4 && idxPorRef.has(cod)) {
+      matchIdx = idxPorRef.get(cod);
+    } else if (ref && ref.length >= 4 && idxPorCodigo.has(ref)) {
+      matchIdx = idxPorCodigo.get(ref);
+    } else if (nom && nom.length >= 5 && idxPorNombre.has(nom)) {
+      matchIdx = idxPorNombre.get(nom);
+    }
+
+    if (matchIdx === -1) {
+      const idx = resultado.length;
+      const copia = { ...nuevo };
+      resultado.push(copia);
+      registrarIndices(copia, idx);
+    } else {
+      const actual = resultado[matchIdx];
+      const nuevoTraeStock = Boolean(nuevo.stockDetectado) || Number(nuevo.stock || 0) > 0;
+      const actualEsPlaceholder = /^Producto P[áa]g/i.test(actual.nombre || '');
+
+      resultado[matchIdx] = {
+        ...actual,
+        codigo_interno: actual.codigo_interno && !/^PDF-P\d+/i.test(actual.codigo_interno)
+          ? actual.codigo_interno
+          : nuevo.codigo_interno || actual.codigo_interno,
+        referencia: actual.referencia || nuevo.referencia || '',
+        nombre: !actualEsPlaceholder && actual.nombre
+          ? actual.nombre
+          : nuevo.nombre || actual.nombre,
+        marca: actual.marca || nuevo.marca || '',
+        categoria: actual.categoria || nuevo.categoria || 'Accesorios',
+        unidad_medida: actual.unidad_medida && actual.unidad_medida !== 'Unidad'
+          ? actual.unidad_medida
+          : nuevo.unidad_medida || actual.unidad_medida || 'Unidad',
+        precio: Number(nuevo.precio || 0) > 0
+          ? Number(nuevo.precio)
+          : Number(actual.precio || 0),
+        stock: nuevoTraeStock ? Math.max(0, parseInt(nuevo.stock || 0, 10) || 0) : actual.stock,
+        stockDetectado: Boolean(actual.stockDetectado || nuevoTraeStock),
+        vehiculos_compatibles: actual.vehiculos_compatibles || nuevo.vehiculos_compatibles || '',
+        ubicacion: actual.ubicacion || nuevo.ubicacion || '',
+        descripcion:
+          actual.descripcion && !/^Importado de PDF|^Foto extra/i.test(actual.descripcion)
+            ? actual.descripcion
+            : nuevo.descripcion || actual.descripcion || '',
+        fotoFile: nuevo.fotoFile || actual.fotoFile || null,
+        fotoPreview: nuevo.fotoPreview || actual.fotoPreview || '',
+        foto_url: nuevo.foto_url || actual.foto_url || '',
+        _combinadoDeArchivos: true,
+      };
+      registrarIndices(resultado[matchIdx], matchIdx);
+    }
+  }
+
+  return resultado;
+}
+
+export function cruzarConInventario(items = [], productosInventario = []) {
+  const porCodigo = new Map();
+  const porRef = new Map();
+  const porNombre = new Map();
+
+  for (const p of productosInventario || []) {
+    const cod = normalizarCodigoClave(p.codigo_interno);
+    const ref = normalizarCodigoClave(p.referencia);
+    const nom = normalizarTexto(p.nombre);
+    if (cod && !porCodigo.has(cod)) porCodigo.set(cod, p);
+    if (ref && ref.length >= 4 && !porRef.has(ref)) porRef.set(ref, p);
+    if (nom && nom.length >= 5 && !porNombre.has(nom)) porNombre.set(nom, p);
+  }
+
+  return (items || []).map((it) => {
+    const cod = normalizarCodigoClave(it.codigo_interno);
+    const ref = normalizarCodigoClave(it.referencia);
+    const nom = normalizarTexto(it.nombre);
+
+    let match = null;
+    let matchPor = '';
+
+    if (cod && !/^PDF-P\d+/i.test(cod) && porCodigo.has(cod)) {
+      match = porCodigo.get(cod);
+      matchPor = 'código';
+    } else if (ref && ref.length >= 4 && porRef.has(ref)) {
+      match = porRef.get(ref);
+      matchPor = 'referencia';
+    } else if (cod && cod.length >= 4 && porRef.has(cod)) {
+      match = porRef.get(cod);
+      matchPor = 'referencia';
+    } else if (ref && ref.length >= 4 && porCodigo.has(ref)) {
+      match = porCodigo.get(ref);
+      matchPor = 'código';
+    } else if (nom && nom.length >= 5 && porNombre.has(nom)) {
+      match = porNombre.get(nom);
+      matchPor = 'nombre';
+    }
+
+    if (!match) {
+      return {
+        ...it,
+        _productoExistenteId: null,
+        _stockActual: null,
+        _precioActual: null,
+        _tieneFotoActual: false,
+        _nombreActual: '',
+        _matchPor: '',
+      };
+    }
+
+    return {
+      ...it,
+      _productoExistenteId: match.id,
+      _stockActual: Number(match.stock || 0),
+      _precioActual: Number(match.precio || 0),
+      _tieneFotoActual: Boolean(match.foto_url),
+      _nombreActual: match.nombre || '',
+      _matchPor: matchPor,
+    };
+  });
 }
 
 function resolverRutaZip(baseArchivo, targetRelativo) {
@@ -371,7 +523,7 @@ async function extraerImagenesDeXlsx(arrayBuffer, onProgreso) {
 
 export async function analizarCatalogoExcel(file, categoriasDisponibles = [], onProgreso) {
   if (onProgreso) {
-    onProgreso({ texto: 'Leyendo hojas del archivo Excel...', actual: 20, total: 100 });
+    onProgreso({ texto: `Leyendo hojas de "${file.name}"...`, actual: 20, total: 100 });
   }
   const buffer = await file.arrayBuffer();
   const wb = XLSX.read(buffer, { type: 'array' });
@@ -487,7 +639,9 @@ export function construirProductosDesdeFilas(filasCrudas, mapeo, categoriasDispo
     const descripcion = String(get('descripcion') || '').trim();
     const unidadCruda = String(get('unidad_medida') || '').trim();
     const precio = Math.max(0, limpiarNumero(get('precio')));
-    const stock = Math.max(0, Math.round(limpiarNumero(get('stock'))));
+    const stockRaw = get('stock');
+    const stockDetectado = mapeo.stock >= 0 && String(stockRaw ?? '').trim() !== '';
+    const stock = stockDetectado ? Math.max(0, Math.round(limpiarNumero(stockRaw))) : 0;
     const stockMinRaw = limpiarNumero(get('stock_minimo'));
     const stock_minimo = stockMinRaw > 0 ? Math.round(stockMinRaw) : 5;
     const ubicacion = String(get('ubicacion') || '').trim();
@@ -501,7 +655,7 @@ export function construirProductosDesdeFilas(filasCrudas, mapeo, categoriasDispo
     const unidad_medida = detectarUnidadPorTexto(unidadCruda, `${nombre} ${descripcion}`);
 
     resultado.push({
-      _tempId: `imp_${idx}_${fila.rowIndex}`,
+      _tempId: `imp_${idx}_${fila.rowIndex}_${Date.now()}`,
       seleccionado: true,
       codigo_interno: codigo,
       nombre: nombre || referencia || codigo,
@@ -511,6 +665,8 @@ export function construirProductosDesdeFilas(filasCrudas, mapeo, categoriasDispo
       unidad_medida,
       precio,
       stock,
+      stockDetectado,
+      stockModificado: false,
       stock_minimo,
       vehiculos_compatibles: vehiculos,
       ubicacion,
@@ -525,7 +681,7 @@ export function construirProductosDesdeFilas(filasCrudas, mapeo, categoriasDispo
 }
 
 // ============================================================================
-// PDF: CIERRE SEGURO, INSPECCIÓN Y EXTRACCIÓN SIN LÍMITE DE PÁGINAS
+// PDF: CIERRE SEGURO, INSPECCIÓN, DETECCIÓN TABULAR + TARJETAS CON FOTOS
 // ============================================================================
 async function cerrarPdfSeguro(pdf, loadingTask) {
   try {
@@ -643,7 +799,7 @@ function calcularSolapamiento(a, b) {
   return inter / Math.min(areaA, areaB);
 }
 
-async function extraerImagenesDePaginaPdf(pagina, viewport, offCanvas, pageNum) {
+async function detectarCajasImagenPaginaPdf(pagina, viewport) {
   const opList = await pagina.getOperatorList();
   const OPS = pdfjsLib.OPS;
   let ctm = [1, 0, 0, 1, 0, 0];
@@ -722,24 +878,7 @@ async function extraerImagenesDePaginaPdf(pagina, viewport, offCanvas, pageNum) 
     return a.xCenter - b.xCenter;
   });
 
-  const imagenes = [];
-  for (let idx = 0; idx < cajas.length; idx++) {
-    const caja = cajas[idx];
-    const recorte = await recortarCajaDeCanvas(
-      offCanvas,
-      caja,
-      `pdf_p${pageNum}_img_${idx + 1}.jpg`
-    );
-    if (recorte) {
-      imagenes.push({
-        ...caja,
-        ...recorte,
-        usada: false,
-      });
-    }
-  }
-
-  return imagenes;
+  return cajas;
 }
 
 function esLayoutCuadricula(imagenes) {
@@ -776,27 +915,131 @@ function extraerItemsTextoCanvas(textContent, viewport) {
     });
 }
 
-function agruparItemsEnLineas(items, toleranciaY = 9) {
+function agruparItemsEnFilasCanvas(items, toleranciaY = 7) {
   const ordenados = [...items].sort((a, b) => a.y - b.y || a.x - b.x);
-  const lineas = [];
+  const filas = [];
 
   for (const it of ordenados) {
-    const ultima = lineas[lineas.length - 1];
+    const ultima = filas[filas.length - 1];
     if (ultima && Math.abs(ultima.y - it.y) <= toleranciaY) {
       ultima.items.push(it);
     } else {
-      lineas.push({ y: it.y, items: [it] });
+      filas.push({ y: it.y, items: [it] });
     }
   }
 
-  return lineas.map((l) => {
+  return filas.map((l) => {
     l.items.sort((a, b) => a.x - b.x);
     return {
       y: l.y,
       x: l.items[0]?.x || 0,
+      items: l.items,
       texto: l.items.map((i) => i.str).join(' ').replace(/\s+/g, ' ').trim(),
     };
   });
+}
+
+// Detecta encabezados de tabla de inventario en PDF (ej: Código | Descripción | Existencia | Precio)
+function agruparTokensEncabezadoProd(items) {
+  const grupos = [];
+  for (const it of items) {
+    const ultimo = grupos[grupos.length - 1];
+    if (ultimo && it.x - ultimo.xFin <= 16) {
+      ultimo.str = `${ultimo.str} ${it.str}`.replace(/\s+/g, ' ').trim();
+      ultimo.xFin = Math.max(ultimo.xFin, it.x + it.w);
+    } else {
+      grupos.push({
+        str: it.str,
+        x: it.x,
+        xFin: it.x + it.w,
+      });
+    }
+  }
+  return grupos;
+}
+
+function identificarColumnaProductoPdf(textoToken) {
+  const norm = normalizarTexto(textoToken);
+  if (!norm) return null;
+  if (/^(c[oó]digo|cod\.?|cod\s+art|cod\s+prod|sku|item|clave)$/.test(norm)) return 'codigo_interno';
+  if (/^(descripci[oó]n|producto|art[ií]culo|nombre|repuesto|detalle|mercanc[ií]a)/.test(norm)) {
+    return 'nombre';
+  }
+  if (/^(referencia|ref\.?|oem|nro\.?\s*parte|modelo)/.test(norm)) return 'referencia';
+  if (/^(marca|fabricante|brand)/.test(norm)) return 'marca';
+  if (/^(categor[ií]a|grupo|l[ií]nea|departamento|rubro|familia)/.test(norm)) return 'categoria';
+  if (/^(unidad|u\/m|um|medida|empaque|presentaci[oó]n)/.test(norm)) return 'unidad_medida';
+  if (/^(existencia|existencias|exist\.?|stock|cant\.?|cantidad|disponible|disp\.?|saldo|actual|inventario)/.test(norm)) {
+    return 'stock';
+  }
+  if (/^(precio|pvp|usd|precio\s*\$|precio\s*usd|valor|costo|unitario)/.test(norm)) return 'precio';
+  if (/^(ubicaci[oó]n|estante|almac[eé]n|dep[oó]sito)/.test(norm)) return 'ubicacion';
+  if (/^(foto|imagen|img)$/.test(norm)) return 'foto';
+  return null;
+}
+
+function detectarTablaInventarioPdf(filas) {
+  for (let idx = 0; idx < Math.min(22, filas.length); idx++) {
+    const fila = filas[idx];
+    const tokens = agruparTokensEncabezadoProd(fila.items);
+    const columnas = [];
+    const usadas = new Set();
+
+    for (const tok of tokens) {
+      const key = identificarColumnaProductoPdf(tok.str);
+      if (key && !usadas.has(key)) {
+        usadas.add(key);
+        columnas.push({ key, x: tok.x, label: tok.str });
+      }
+    }
+
+    const tieneIdentificador = usadas.has('codigo_interno') || usadas.has('nombre');
+    const tieneDato = usadas.has('stock') || usadas.has('precio') || usadas.has('nombre');
+    if (columnas.length >= 3 && tieneIdentificador && tieneDato) {
+      columnas.sort((a, b) => a.x - b.x);
+      return { headerIdx: idx, headerY: fila.y, columnas };
+    }
+  }
+  return null;
+}
+
+function asignarItemColumnaProd(itemX, columnas) {
+  let elegida = columnas[0];
+  for (let i = 0; i < columnas.length; i++) {
+    if (itemX >= columnas[i].x - 10) {
+      elegida = columnas[i];
+    } else {
+      break;
+    }
+  }
+  return elegida.key;
+}
+
+function esFilaRuidoInventarioPdf(texto) {
+  const t = normalizarTexto(texto);
+  if (!t || t.length < 2) return true;
+  if (/^(pagina|pag|page)\s*\d+/.test(t)) return true;
+  if (/^\d+\s*(\/|de)\s*\d+$/.test(t)) return true;
+  if (/^(total\s+general|total\s+articulos|total\s+productos|total\s+existencia|subtotal|reporte\s+de\s+inventario|listado\s+de\s+(articulos|productos|inventario)|desde\s+articulo|hasta\s+articulo|ordenado\s+por|leyenda\b)/.test(t)) {
+    return true;
+  }
+  return false;
+}
+
+function extraerStockInteligente(texto) {
+  const mEtiqueta =
+    texto.match(
+      /(?:stock|existencia|existencias|exist\.?|cant\.?|cantidad|disp\.?|disponible|inventario)\s*[:.#-]?\s*(\d{1,6})(?:[.,]00)?\b/i
+    ) ||
+    texto.match(/\b(\d{1,5})\s*(?:en\s+stock|disponibles?|existencias?)\b/i);
+
+  if (mEtiqueta) {
+    const val = parseInt(mEtiqueta[1], 10);
+    if (!isNaN(val) && val >= 0) {
+      return { stock: val, stockDetectado: true, fragmento: mEtiqueta[0] };
+    }
+  }
+  return { stock: 0, stockDetectado: false, fragmento: '' };
 }
 
 function extraerPrecioInteligente(texto) {
@@ -839,19 +1082,24 @@ function parsearTextoProductoPdf(texto, categoriasDisponibles, categoriaPagina =
   const limpio = String(texto || '').replace(/\s+/g, ' ').trim();
   if (!limpio || limpio.length < 3) return null;
 
-  const mCod = limpio.match(/\b([A-Z]{2,5}\d{2,5}[-./]\d{2,5}[A-Z0-9]*|[A-Z]{1,4}-\d{2,6}[A-Z0-9-]*)\b/);
+  const { stock, stockDetectado, fragmento: fragStock } = extraerStockInteligente(limpio);
+  let trabajo = fragStock ? limpio.replace(fragStock, ' ') : limpio;
+
+  const mCod = trabajo.match(
+    /\b([A-Z]{2,5}\d{2,5}[-./]\d{2,5}[A-Z0-9]*|[A-Z]{1,4}-\d{2,6}[A-Z0-9-]*)\b/
+  );
   const codigo = mCod ? mCod[1].toUpperCase() : '';
 
-  let textoSinCod = mCod ? limpio.replace(mCod[0], ' ') : limpio;
+  let textoSinCod = mCod ? trabajo.replace(mCod[0], ' ') : trabajo;
   const mRef = textoSinCod.match(/\b([A-Z]{1,4}\d{3,6}[A-Z0-9-]*|\d{3,6}-[A-Z0-9]{2,6})\b/);
   const referencia = mRef ? mRef[1].toUpperCase() : codigo;
 
-  const { precio, fragmento } = extraerPrecioInteligente(textoSinCod);
+  const { precio, fragmento: fragPrecio } = extraerPrecioInteligente(textoSinCod);
 
   let nombre = textoSinCod;
-  if (fragmento) nombre = nombre.replace(fragmento, ' ');
+  if (fragPrecio) nombre = nombre.replace(fragPrecio, ' ');
   nombre = nombre
-    .replace(/\b(ref|cod|codigo|precio|usd|bcv|binance|disponible|stock|pvp)\s*:?/gi, ' ')
+    .replace(/\b(ref|cod|codigo|precio|usd|bcv|binance|disponible|stock|existencia|pvp)\s*:?/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -871,7 +1119,9 @@ function parsearTextoProductoPdf(texto, categoriasDisponibles, categoriaPagina =
     categoria,
     unidad_medida: detectarUnidadPorTexto('', limpio),
     precio,
-    stock: 0,
+    stock,
+    stockDetectado,
+    stockModificado: false,
     stock_minimo: 5,
     vehiculos_compatibles: '',
     ubicacion: '',
@@ -886,7 +1136,7 @@ export async function analizarCatalogoPdf(
 ) {
   const { paginaInicio = 1, paginaFin = null, cancelRef = null } = opciones;
 
-  if (onProgreso) onProgreso({ texto: 'Abriendo catálogo PDF...', actual: 0, total: 1 });
+  if (onProgreso) onProgreso({ texto: `Abriendo "${file.name}"...`, actual: 0, total: 1 });
   const buffer = await file.arrayBuffer();
   const loadingTask = pdfjsLib.getDocument({ data: buffer });
   const pdf = await loadingTask.promise;
@@ -899,6 +1149,7 @@ export async function analizarCatalogoPdf(
   const productos = [];
   let totalImagenes = 0;
   let paginasProcesadas = 0;
+  let columnasTablaActivas = null;
 
   try {
     for (let p = inicio; p <= fin; p++) {
@@ -907,7 +1158,7 @@ export async function analizarCatalogoPdf(
       paginasProcesadas += 1;
       if (onProgreso) {
         onProgreso({
-          texto: `Analizando página ${p} de ${fin} (${productos.length} productos · ${totalImagenes} fotos)...`,
+          texto: `[${file.name}] Página ${p} de ${fin} (${productos.length} productos · ${totalImagenes} fotos)...`,
           actual: paginasProcesadas,
           total: totalPaginasRango,
         });
@@ -915,29 +1166,55 @@ export async function analizarCatalogoPdf(
 
       const pagina = await pdf.getPage(p);
       const viewport = pagina.getViewport({ scale: 1.5 });
-      const offCanvas = document.createElement('canvas');
-      offCanvas.width = Math.max(1, Math.floor(viewport.width));
-      offCanvas.height = Math.max(1, Math.floor(viewport.height));
-      const offCtx = offCanvas.getContext('2d', { willReadFrequently: true });
+      let offCanvas = null;
 
       try {
-        await pagina.render({ canvasContext: offCtx, viewport }).promise;
-
-        const [textContent, imagenesPag] = await Promise.all([
+        // Primero revisar texto y coordenadas de imágenes; solo renderizar canvas si la página realmente tiene fotos
+        const [textContent, cajasImagen] = await Promise.all([
           pagina.getTextContent(),
-          extraerImagenesDePaginaPdf(pagina, viewport, offCanvas, p),
+          detectarCajasImagenPaginaPdf(pagina, viewport),
         ]);
-        totalImagenes += imagenesPag.length;
+
+        const imagenesPag = [];
+        if (cajasImagen.length > 0) {
+          offCanvas = document.createElement('canvas');
+          offCanvas.width = Math.max(1, Math.floor(viewport.width));
+          offCanvas.height = Math.max(1, Math.floor(viewport.height));
+          const offCtx = offCanvas.getContext('2d', { willReadFrequently: true });
+          await pagina.render({ canvasContext: offCtx, viewport }).promise;
+
+          for (let idx = 0; idx < cajasImagen.length; idx++) {
+            const caja = cajasImagen[idx];
+            const recorte = await recortarCajaDeCanvas(
+              offCanvas,
+              caja,
+              `pdf_p${p}_img_${idx + 1}.jpg`
+            );
+            if (recorte) {
+              imagenesPag.push({
+                ...caja,
+                ...recorte,
+                usada: false,
+              });
+            }
+          }
+          totalImagenes += imagenesPag.length;
+        }
 
         const itemsTexto = extraerItemsTextoCanvas(textContent, viewport);
-
         const textoEncabezado = itemsTexto
           .filter((it) => it.y < viewport.height * 0.11)
           .map((it) => it.str)
           .join(' ');
 
         const esCuadricula = esLayoutCuadricula(imagenesPag);
+        const filasTexto = agruparItemsEnFilasCanvas(itemsTexto, 7);
+        const tablaDetectada = !esCuadricula ? detectarTablaInventarioPdf(filasTexto) : null;
+        if (tablaDetectada) {
+          columnasTablaActivas = tablaDetectada.columnas;
+        }
 
+        // MODO 1: Catálogo visual en cuadrícula con fotos
         if (esCuadricula && imagenesPag.length > 0) {
           const textosPorTarjeta = imagenesPag.map(() => []);
           const minYImagenes = Math.min(...imagenesPag.map((im) => im.minY));
@@ -970,7 +1247,7 @@ export async function analizarCatalogoPdf(
           }
 
           imagenesPag.forEach((img, idx) => {
-            const lineasCard = agruparItemsEnLineas(textosPorTarjeta[idx], 10);
+            const lineasCard = agruparItemsEnFilasCanvas(textosPorTarjeta[idx], 10);
             const textoCompleto = lineasCard.map((l) => l.texto).join(' ').trim();
             const parsed = parsearTextoProductoPdf(
               textoCompleto,
@@ -980,17 +1257,17 @@ export async function analizarCatalogoPdf(
 
             if (parsed) {
               productos.push({
-                _tempId: `pdf_g_${p}_${idx}_${productos.length}`,
+                _tempId: `pdf_g_${p}_${idx}_${productos.length}_${Date.now()}`,
                 seleccionado: true,
                 ...parsed,
-                descripcion: `Importado de PDF (Pág. ${p})`,
+                descripcion: `Importado de ${file.name} (Pág. ${p})`,
                 fotoFile: img.file,
                 fotoPreview: img.previewUrl,
                 foto_url: '',
               });
             } else {
               productos.push({
-                _tempId: `pdf_gi_${p}_${idx}_${productos.length}`,
+                _tempId: `pdf_gi_${p}_${idx}_${productos.length}_${Date.now()}`,
                 seleccionado: true,
                 codigo_interno: `PDF-P${p}-${idx + 1}`,
                 referencia: '',
@@ -1000,23 +1277,131 @@ export async function analizarCatalogoPdf(
                 unidad_medida: 'Unidad',
                 precio: 0,
                 stock: 0,
+                stockDetectado: false,
+                stockModificado: false,
                 stock_minimo: 5,
                 vehiculos_compatibles: '',
                 ubicacion: '',
-                descripcion: `Foto extraída de PDF (Pág. ${p})`,
+                descripcion: `Foto extraída de ${file.name} (Pág. ${p})`,
                 fotoFile: img.file,
                 fotoPreview: img.previewUrl,
                 foto_url: '',
               });
             }
           });
+        } else if (columnasTablaActivas) {
+          // MODO 2: Reporte tabular de inventario / stock / precios por columnas X/Y
+          const startIdx = tablaDetectada ? tablaDetectada.headerIdx + 1 : 0;
+          const productosPagTabla = [];
+
+          for (let i = startIdx; i < filasTexto.length; i++) {
+            const fila = filasTexto[i];
+            if (tablaDetectada && fila.y <= tablaDetectada.headerY + 2) continue;
+            if (esFilaRuidoInventarioPdf(fila.texto)) continue;
+
+            const celdas = {};
+            for (const it of fila.items) {
+              const colKey = asignarItemColumnaProd(it.x, columnasTablaActivas);
+              celdas[colKey] = celdas[colKey] ? `${celdas[colKey]} ${it.str}` : it.str;
+            }
+
+            const cod = String(celdas.codigo_interno || '').trim().toUpperCase();
+            const nom = String(celdas.nombre || '').trim();
+            const ref = String(celdas.referencia || '').trim().toUpperCase();
+            const marca = String(celdas.marca || '').trim();
+            const cat = String(celdas.categoria || '').trim();
+            const und = String(celdas.unidad_medida || '').trim();
+            const ubic = String(celdas.ubicacion || '').trim();
+            const precioStr = String(celdas.precio || '').trim();
+            const stockStr = String(celdas.stock || '').trim();
+
+            if (!cod && !nom && !ref && !precioStr && !stockStr) continue;
+
+            const ultimo = productosPagTabla[productosPagTabla.length - 1];
+            const tieneStockValido = stockStr !== '' && /\d/.test(stockStr);
+            const tienePrecioValido = precioStr !== '' && /\d/.test(precioStr);
+            const iniciaNuevo =
+              Boolean(cod) ||
+              !ultimo ||
+              (Boolean(nom) && (tieneStockValido || tienePrecioValido || Boolean(ref)));
+
+            if (iniciaNuevo) {
+              const precioVal = tienePrecioValido ? Math.max(0, limpiarNumero(precioStr)) : 0;
+              const stockVal = tieneStockValido
+                ? Math.max(0, Math.round(limpiarNumero(stockStr)))
+                : 0;
+
+              productosPagTabla.push({
+                _tempId: `pdf_tab_${p}_${productos.length}_${productosPagTabla.length}_${Date.now()}`,
+                _y: fila.y,
+                seleccionado: true,
+                codigo_interno: cod,
+                referencia: ref || cod,
+                nombre: nom || ref || cod,
+                marca,
+                categoria: detectarCategoriaPorTexto(
+                  cat || `${textoEncabezado} ${nom}`,
+                  categoriasDisponibles,
+                  cod
+                ),
+                unidad_medida: detectarUnidadPorTexto(und, nom),
+                precio: precioVal,
+                stock: stockVal,
+                stockDetectado: tieneStockValido,
+                stockModificado: false,
+                stock_minimo: 5,
+                vehiculos_compatibles: '',
+                ubicacion: ubic,
+                descripcion: `Importado de ${file.name} (Pág. ${p})`,
+                fotoFile: null,
+                fotoPreview: '',
+                foto_url: '',
+              });
+            } else {
+              // Continuación multilínea del nombre o datos faltantes
+              if (nom) ultimo.nombre = `${ultimo.nombre} ${nom}`.replace(/\s+/g, ' ').trim();
+              if (tieneStockValido && !ultimo.stockDetectado) {
+                ultimo.stock = Math.max(0, Math.round(limpiarNumero(stockStr)));
+                ultimo.stockDetectado = true;
+              }
+              if (tienePrecioValido && ultimo.precio === 0) {
+                ultimo.precio = Math.max(0, limpiarNumero(precioStr));
+              }
+              if (marca && !ultimo.marca) ultimo.marca = marca;
+              if (ubic && !ultimo.ubicacion) ultimo.ubicacion = ubic;
+            }
+          }
+
+          // Asociar fotos si la tabla también tenía miniaturas por fila
+          for (const prod of productosPagTabla) {
+            if (imagenesPag.length > 0) {
+              let mejorImg = null;
+              let mejorDist = Infinity;
+              for (const img of imagenesPag) {
+                if (img.usada) continue;
+                const dy = Math.abs(img.yCenter - prod._y);
+                if (dy < mejorDist && dy < 70) {
+                  mejorDist = dy;
+                  mejorImg = img;
+                }
+              }
+              if (mejorImg) {
+                mejorImg.usada = true;
+                prod.fotoFile = mejorImg.file;
+                prod.fotoPreview = mejorImg.previewUrl;
+              }
+            }
+            delete prod._y;
+            productos.push(prod);
+          }
         } else {
-          const lineas = agruparItemsEnLineas(itemsTexto, 10);
+          // MODO 3: Listado libre por líneas
+          const lineas = agruparItemsEnFilasCanvas(itemsTexto, 10);
           const candidatosPag = [];
 
           for (const linea of lineas) {
             const t = linea.texto;
-            if (t.length < 4 || /^(p[áa]gina|page|cat[áa]logo|lista de precios|\d+)$/i.test(t)) {
+            if (t.length < 4 || esFilaRuidoInventarioPdf(t) || /^(cat[áa]logo|lista de precios|\d+)$/i.test(t)) {
               continue;
             }
 
@@ -1024,8 +1409,9 @@ export async function analizarCatalogoPdf(
               t
             );
             const tienePrecio = /(\$|USD|\d+[.,]\d{1,2})/i.test(t);
+            const tieneStock = /(stock|exist|cant|disp)/i.test(t) && /\d+/.test(t);
 
-            if (tieneCodigo || tienePrecio) {
+            if (tieneCodigo || tienePrecio || tieneStock) {
               const parsed = parsearTextoProductoPdf(t, categoriasDisponibles, textoEncabezado);
               if (parsed) {
                 candidatosPag.push({ ...parsed, _y: linea.y, _x: linea.x, _pagina: p });
@@ -1058,7 +1444,7 @@ export async function analizarCatalogoPdf(
             if (mejorImg) mejorImg.usada = true;
 
             productos.push({
-              _tempId: `pdf_t_${p}_${productos.length}`,
+              _tempId: `pdf_t_${p}_${productos.length}_${Date.now()}`,
               seleccionado: true,
               codigo_interno: prod.codigo_interno,
               nombre: prod.nombre,
@@ -1068,10 +1454,12 @@ export async function analizarCatalogoPdf(
               unidad_medida: prod.unidad_medida,
               precio: prod.precio,
               stock: prod.stock,
+              stockDetectado: prod.stockDetectado,
+              stockModificado: false,
               stock_minimo: prod.stock_minimo,
               vehiculos_compatibles: prod.vehiculos_compatibles,
               ubicacion: prod.ubicacion,
-              descripcion: `Importado de PDF (Pág. ${p})`,
+              descripcion: `Importado de ${file.name} (Pág. ${p})`,
               fotoFile: mejorImg?.file || null,
               fotoPreview: mejorImg?.previewUrl || '',
               foto_url: '',
@@ -1081,7 +1469,7 @@ export async function analizarCatalogoPdf(
           if (candidatosPag.length === 0 && imagenesPag.length > 0) {
             imagenesPag.forEach((img, idx) => {
               productos.push({
-                _tempId: `pdf_img_${p}_${idx}`,
+                _tempId: `pdf_img_${p}_${idx}_${Date.now()}`,
                 seleccionado: true,
                 codigo_interno: `PDF-P${p}-${idx + 1}`,
                 nombre: `Producto Página ${p} #${idx + 1}`,
@@ -1091,10 +1479,12 @@ export async function analizarCatalogoPdf(
                 unidad_medida: 'Unidad',
                 precio: 0,
                 stock: 0,
+                stockDetectado: false,
+                stockModificado: false,
                 stock_minimo: 5,
                 vehiculos_compatibles: '',
                 ubicacion: '',
-                descripcion: `Foto extraída de PDF (Pág. ${p})`,
+                descripcion: `Foto extraída de ${file.name} (Pág. ${p})`,
                 fotoFile: img.file,
                 fotoPreview: img.previewUrl,
                 foto_url: '',
@@ -1103,8 +1493,10 @@ export async function analizarCatalogoPdf(
           }
         }
       } finally {
-        offCanvas.width = 0;
-        offCanvas.height = 0;
+        if (offCanvas) {
+          offCanvas.width = 0;
+          offCanvas.height = 0;
+        }
         if (pagina && typeof pagina.cleanup === 'function') {
           pagina.cleanup();
         }

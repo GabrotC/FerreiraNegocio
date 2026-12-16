@@ -1,28 +1,57 @@
-import { useState, useRef, useMemo } from 'react';
+import { useState, useRef, useMemo, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Upload, FileSpreadsheet, FileText, X, AlertCircle, Sparkles, Image as ImageIcon,
   Trash2, SlidersHorizontal, Check, Loader2, ChevronLeft, ChevronRight, Search,
-  StopCircle, Play,
+  StopCircle, Play, Plus, RefreshCw, PackagePlus,
 } from 'lucide-react';
+import { supabase } from '../lib/supabase';
 import {
   CAMPOS_PRODUCTO,
   inspeccionarPdf,
   analizarCatalogoExcel,
   analizarCatalogoPdf,
   construirProductosDesdeFilas,
+  fusionarLotesProductos,
+  cruzarConInventario,
 } from '../lib/catalogoImporter';
 
 const POR_PAGINA = 40;
+
+async function cargarInventarioLigero() {
+  const TAM = 1000;
+  let desde = 0;
+  let todos = [];
+  while (true) {
+    const { data, error } = await supabase
+      .from('productos')
+      .select('id, codigo_interno, referencia, nombre, stock, precio, foto_url')
+      .eq('activo', true)
+      .order('id', { ascending: true })
+      .range(desde, desde + TAM - 1);
+    if (error || !data || data.length === 0) break;
+    todos = todos.concat(data);
+    if (data.length < TAM) break;
+    desde += TAM;
+    if (desde >= 25000) break;
+  }
+  return todos;
+}
 
 export default function ImportadorCatalogo({
   abierto,
   onCerrar,
   categorias = [],
   unidades = [],
+  productosExistentes = [],
   onImportarLote,
 }) {
+  const [inventarioActual, setInventarioActual] = useState([]);
   const [arrastrando, setArrastrando] = useState(false);
+
+  // Cola de PDFs grandes pendientes para elegir rango de páginas
   const [pdfPendiente, setPdfPendiente] = useState(null);
+  const [colaArchivosRestantes, setColaArchivosRestantes] = useState([]);
   const [paginaInicio, setPaginaInicio] = useState('1');
   const [paginaFin, setPaginaFin] = useState('1');
 
@@ -34,9 +63,16 @@ export default function ImportadorCatalogo({
   });
   const [error, setError] = useState('');
   const [resultado, setResultado] = useState(null);
+  const [archivosCargados, setArchivosCargados] = useState([]);
   const [mapeo, setMapeo] = useState({});
   const [mostrarMapeo, setMostrarMapeo] = useState(false);
   const [items, setItems] = useState([]);
+
+  // Reglas de sincronización contra el inventario actual
+  const [actualizarExistentes, setActualizarExistentes] = useState(true);
+  const [reemplazarStock, setReemplazarStock] = useState(true);
+  const [actualizarPrecio, setActualizarPrecio] = useState(true);
+  const [actualizarFoto, setActualizarFoto] = useState(true);
 
   const [filtroPreview, setFiltroPreview] = useState('todos');
   const [busquedaPreview, setBusquedaPreview] = useState('');
@@ -50,7 +86,24 @@ export default function ImportadorCatalogo({
   const [progresoSubida, setProgresoSubida] = useState({ actual: 0, total: 0, texto: '' });
 
   const inputFileRef = useRef(null);
+  const inputAgregarRef = useRef(null);
   const cancelAnalisisRef = useRef(false);
+
+  // Cargar inventario real al abrir el modal para detectar coincidencias y stock actual
+  useEffect(() => {
+    if (!abierto) return;
+    if (Array.isArray(productosExistentes) && productosExistentes.length > 0) {
+      setInventarioActual(productosExistentes);
+      return;
+    }
+    let activo = true;
+    cargarInventarioLigero().then((lista) => {
+      if (activo) setInventarioActual(lista);
+    });
+    return () => {
+      activo = false;
+    };
+  }, [abierto, productosExistentes]);
 
   const categoriasLista = useMemo(() => {
     const limpias = (categorias || []).filter((c) => !/^ac\.?$/i.test(String(c).trim()));
@@ -74,12 +127,46 @@ export default function ImportadorCatalogo({
     [unidades]
   );
 
+  // Cruzar en vivo con inventario actual cada vez que cambian los items o el inventario
+  const itemsConEstado = useMemo(
+    () => cruzarConInventario(items, inventarioActual),
+    [items, inventarioActual]
+  );
+
+  const contadores = useMemo(() => {
+    let nuevos = 0;
+    let existentes = 0;
+    let conFoto = 0;
+    let conStock = 0;
+    itemsConEstado.forEach((it) => {
+      if (it._productoExistenteId) existentes += 1;
+      else nuevos += 1;
+      if (it.fotoPreview) conFoto += 1;
+      if (it.stockDetectado || it.stockModificado || Number(it.stock || 0) > 0) conStock += 1;
+    });
+    return {
+      total: itemsConEstado.length,
+      nuevos,
+      existentes,
+      conFoto,
+      sinFoto: itemsConEstado.length - conFoto,
+      conStock,
+    };
+  }, [itemsConEstado]);
+
   const itemsFiltrados = useMemo(() => {
     const q = busquedaPreview.trim().toLowerCase();
-    return items.filter((it) => {
+    return itemsConEstado.filter((it) => {
+      if (filtroPreview === 'nuevos' && it._productoExistenteId) return false;
+      if (filtroPreview === 'actualizar' && !it._productoExistenteId) return false;
       if (filtroPreview === 'con_foto' && !it.fotoPreview) return false;
       if (filtroPreview === 'sin_foto' && it.fotoPreview) return false;
-      if (filtroPreview === 'sin_precio' && Number(it.precio || 0) > 0) return false;
+      if (
+        filtroPreview === 'con_stock' &&
+        !(it.stockDetectado || it.stockModificado || Number(it.stock || 0) > 0)
+      ) {
+        return false;
+      }
       if (!q) return true;
       return (
         String(it.nombre || '').toLowerCase().includes(q) ||
@@ -89,7 +176,7 @@ export default function ImportadorCatalogo({
         String(it.categoria || '').toLowerCase().includes(q)
       );
     });
-  }, [items, filtroPreview, busquedaPreview]);
+  }, [itemsConEstado, filtroPreview, busquedaPreview]);
 
   const totalPaginasTabla = Math.max(1, Math.ceil(itemsFiltrados.length / POR_PAGINA));
   const paginaSegura = Math.min(paginaTabla, totalPaginasTabla);
@@ -119,7 +206,9 @@ export default function ImportadorCatalogo({
       }
     });
     setPdfPendiente(null);
+    setColaArchivosRestantes([]);
     setResultado(null);
+    setArchivosCargados([]);
     setMapeo({});
     setItems([]);
     setError('');
@@ -133,17 +222,53 @@ export default function ImportadorCatalogo({
     setStockMasivo('');
     setProgresoSubida({ actual: 0, total: 0, texto: '' });
     if (inputFileRef.current) inputFileRef.current.value = '';
+    if (inputAgregarRef.current) inputAgregarRef.current.value = '';
   };
 
-  const ejecutarAnalisisPdf = async (file, pIni, pFin) => {
+  const integrarNuevosProductos = (resArchivo, esAgregar) => {
+    const nuevos = resArchivo.productos || [];
+    setItems((prev) => {
+      const base = esAgregar ? prev : [];
+      return fusionarLotesProductos(base, nuevos);
+    });
+
+    setArchivosCargados((prev) => {
+      const registro = {
+        nombre: resArchivo.nombreArchivo,
+        detalle: resArchivo.rangoAnalizado
+          ? `Págs. ${resArchivo.rangoAnalizado}/${resArchivo.totalPaginasPdf}`
+          : resArchivo.tipoArchivo === 'excel'
+            ? 'Excel/CSV'
+            : 'PDF',
+        cantidad: nuevos.length,
+      };
+      return esAgregar ? [...prev, registro] : [registro];
+    });
+
+    setResultado((prev) => {
+      if (esAgregar && prev) {
+        return {
+          ...prev,
+          tipoArchivo: resArchivo.tipoArchivo === 'excel' && prev.tipoArchivo === 'excel' ? 'excel' : 'multi',
+          nombreArchivo: `${prev.nombreArchivo} + ${resArchivo.nombreArchivo}`,
+        };
+      }
+      return resArchivo;
+    });
+
+    if (!esAgregar && resArchivo.tipoArchivo === 'excel') {
+      setMapeo(resArchivo.mapeoInicial || {});
+      setMostrarMapeo(nuevos.length === 0);
+    }
+  };
+
+  const ejecutarAnalisisPdf = async (file, pIni, pFin, esAgregar = false, colaPendiente = []) => {
     cancelAnalisisRef.current = false;
     setError('');
-    setResultado(null);
-    setItems([]);
-    setPaginaTabla(1);
+    setPdfPendiente(null);
     setProgresoAnalisis({
       activo: true,
-      texto: `Preparando análisis de páginas ${pIni} a ${pFin}...`,
+      texto: `[${file.name}] Preparando páginas ${pIni} a ${pFin}...`,
       actual: 0,
       total: Math.max(1, pFin - pIni + 1),
     });
@@ -155,79 +280,119 @@ export default function ImportadorCatalogo({
         (prog) => setProgresoAnalisis({ activo: true, ...prog }),
         { paginaInicio: pIni, paginaFin: pFin, cancelRef: cancelAnalisisRef }
       );
-      setResultado(res);
-      setItems(res.productos || []);
+      integrarNuevosProductos(res, esAgregar);
       if ((res.productos || []).length === 0) {
-        setError('No se detectaron productos en ese rango de páginas. Prueba otro rango.');
+        setError(`No se detectaron productos en "${file.name}" (págs. ${pIni}-${pFin}).`);
+      }
+
+      // Si quedaron más archivos en la cola (por ejemplo el 2do PDF), procesarlos ahora en modo combinación
+      if (colaPendiente.length > 0 && !cancelAnalisisRef.current) {
+        setProgresoAnalisis({ activo: false, texto: '', actual: 0, total: 1 });
+        await procesarListaArchivos(colaPendiente, true);
+        return;
       }
     } catch (err) {
-      setError(`Error leyendo el catálogo PDF: ${err.message}`);
+      setError(`Error leyendo "${file.name}": ${err.message}`);
     } finally {
       setProgresoAnalisis({ activo: false, texto: '', actual: 0, total: 1 });
     }
   };
 
-  const procesarArchivo = async (file) => {
-    if (!file) return;
+  const procesarListaArchivos = async (fileList, esAgregar = false) => {
+    const archivos = Array.from(fileList || []).filter(Boolean);
+    if (archivos.length === 0) return;
+
     setError('');
-    setResultado(null);
-    setPdfPendiente(null);
-    setItems([]);
-    setPaginaTabla(1);
-
-    const nombre = file.name.toLowerCase();
-    const esPdf = file.type === 'application/pdf' || nombre.endsWith('.pdf');
-    const esExcel =
-      nombre.endsWith('.xlsx') || nombre.endsWith('.xls') || nombre.endsWith('.csv');
-
-    if (!esPdf && !esExcel) {
-      setError('Formato no soportado. Sube un catálogo en Excel (.xlsx, .xls, .csv) o PDF.');
-      return;
+    if (!esAgregar) {
+      setResultado(null);
+      setArchivosCargados([]);
+      setItems([]);
+      setPaginaTabla(1);
     }
 
-    if (esPdf) {
-      setProgresoAnalisis({ activo: true, texto: 'Contando páginas del PDF...', actual: 0, total: 1 });
-      try {
-        const info = await inspeccionarPdf(file);
-        setProgresoAnalisis({ activo: false, texto: '', actual: 0, total: 1 });
-        setPdfPendiente({ file, numPages: info.numPages });
-        setPaginaInicio('1');
-        setPaginaFin(String(info.numPages));
+    let modoCombinar = esAgregar;
 
-        if (info.numPages <= 20) {
-          await ejecutarAnalisisPdf(file, 1, info.numPages);
+    for (let i = 0; i < archivos.length; i++) {
+      const file = archivos[i];
+      const restantes = archivos.slice(i + 1);
+      const nombre = file.name.toLowerCase();
+      const esPdf = file.type === 'application/pdf' || nombre.endsWith('.pdf');
+      const esExcel =
+        nombre.endsWith('.xlsx') || nombre.endsWith('.xls') || nombre.endsWith('.csv');
+
+      if (!esPdf && !esExcel) {
+        setError(`"${file.name}" no es soportado. Usa archivos PDF o Excel (.xlsx, .xls, .csv).`);
+        continue;
+      }
+
+      if (esPdf) {
+        setProgresoAnalisis({
+          activo: true,
+          texto: `Inspeccionando páginas de "${file.name}"...`,
+          actual: 0,
+          total: 1,
+        });
+        try {
+          const info = await inspeccionarPdf(file);
+          setProgresoAnalisis({ activo: false, texto: '', actual: 0, total: 1 });
+
+          // Si el PDF es manejable (<= 40 págs) o el usuario subió varios archivos pequeños, analizar directo
+          if (info.numPages <= 40) {
+            setProgresoAnalisis({
+              activo: true,
+              texto: `[${file.name}] Analizando ${info.numPages} página(s)...`,
+              actual: 0,
+              total: info.numPages,
+            });
+            cancelAnalisisRef.current = false;
+            const res = await analizarCatalogoPdf(
+              file,
+              categoriasLista,
+              (prog) => setProgresoAnalisis({ activo: true, ...prog }),
+              { paginaInicio: 1, paginaFin: info.numPages, cancelRef: cancelAnalisisRef }
+            );
+            integrarNuevosProductos(res, modoCombinar);
+            modoCombinar = true;
+            setProgresoAnalisis({ activo: false, texto: '', actual: 0, total: 1 });
+          } else {
+            // PDF grande (> 40 págs): mostrar selector de páginas y guardar los demás PDFs en cola
+            setPdfPendiente({ file, numPages: info.numPages, esAgregar: modoCombinar });
+            setColaArchivosRestantes(restantes);
+            setPaginaInicio('1');
+            setPaginaFin(String(info.numPages));
+            return;
+          }
+        } catch (err) {
+          setProgresoAnalisis({ activo: false, texto: '', actual: 0, total: 1 });
+          setError(`No se pudo abrir "${file.name}": ${err.message}`);
         }
-      } catch (err) {
-        setProgresoAnalisis({ activo: false, texto: '', actual: 0, total: 1 });
-        setError(`No se pudo abrir el PDF: ${err.message}`);
+      } else {
+        setProgresoAnalisis({
+          activo: true,
+          texto: `Analizando Excel "${file.name}"...`,
+          actual: 10,
+          total: 100,
+        });
+        try {
+          const res = await analizarCatalogoExcel(file, categoriasLista, (prog) =>
+            setProgresoAnalisis({ activo: true, ...prog })
+          );
+          integrarNuevosProductos(res, modoCombinar);
+          modoCombinar = true;
+          if ((res.productos || []).length === 0) {
+            setError(
+              `No se detectó la columna de nombres en "${file.name}". Ajusta el mapeo de columnas.`
+            );
+          }
+        } catch (err) {
+          setError(`Error leyendo "${file.name}": ${err.message}`);
+        } finally {
+          setProgresoAnalisis({ activo: false, texto: '', actual: 0, total: 1 });
+        }
       }
-      return;
     }
 
-    setProgresoAnalisis({
-      activo: true,
-      texto: 'Analizando archivo Excel...',
-      actual: 10,
-      total: 100,
-    });
-    try {
-      const res = await analizarCatalogoExcel(file, categoriasLista, (prog) =>
-        setProgresoAnalisis({ activo: true, ...prog })
-      );
-      setResultado(res);
-      setMapeo(res.mapeoInicial || {});
-      setItems(res.productos || []);
-      setMostrarMapeo((res.productos || []).length === 0);
-      if ((res.productos || []).length === 0) {
-        setError(
-          'No se detectó la columna de nombres automáticamente. Ajusta el mapeo de columnas arriba.'
-        );
-      }
-    } catch (err) {
-      setError(`Error leyendo el catálogo Excel: ${err.message}`);
-    } finally {
-      setProgresoAnalisis({ activo: false, texto: '', actual: 0, total: 1 });
-    }
+    if (inputAgregarRef.current) inputAgregarRef.current.value = '';
   };
 
   const handleCambiarMapeo = (campoKey, nuevaColIdx) => {
@@ -247,7 +412,11 @@ export default function ImportadorCatalogo({
 
   const actualizarItem = (tempId, campo, valor) => {
     setItems((prev) =>
-      prev.map((it) => (it._tempId === tempId ? { ...it, [campo]: valor } : it))
+      prev.map((it) => {
+        if (it._tempId !== tempId) return it;
+        const extra = campo === 'stock' ? { stockModificado: true, stockDetectado: true } : {};
+        return { ...it, [campo]: valor, ...extra };
+      })
     );
   };
 
@@ -286,7 +455,11 @@ export default function ImportadorCatalogo({
   const aplicarStockATodos = () => {
     const st = parseInt(stockMasivo, 10);
     if (isNaN(st) || st < 0) return;
-    setItems((prev) => prev.map((it) => (it.seleccionado ? { ...it, stock: st } : it)));
+    setItems((prev) =>
+      prev.map((it) =>
+        it.seleccionado ? { ...it, stock: st, stockDetectado: true, stockModificado: true } : it
+      )
+    );
   };
 
   const toggleTodos = (marcar) => {
@@ -296,8 +469,12 @@ export default function ImportadorCatalogo({
     );
   };
 
-  const seleccionados = items.filter((it) => it.seleccionado && String(it.nombre || '').trim());
+  const seleccionados = itemsConEstado.filter(
+    (it) => it.seleccionado && String(it.nombre || '').trim()
+  );
   const fotosEnSeleccion = seleccionados.filter((it) => it.fotoFile || it.foto_url).length;
+  const existentesEnSeleccion = seleccionados.filter((it) => it._productoExistenteId).length;
+  const nuevosEnSeleccion = seleccionados.length - existentesEnSeleccion;
 
   const handleConfirmarImportacion = async () => {
     if (seleccionados.length === 0 || importando) return;
@@ -306,17 +483,26 @@ export default function ImportadorCatalogo({
     setProgresoSubida({
       actual: 0,
       total: seleccionados.length,
-      texto: 'Preparando importación...',
+      texto: 'Preparando sincronización con inventario...',
     });
 
-    const res = await onImportarLote(seleccionados, (actual, total, texto) => {
+    // Adjuntar las reglas elegidas a cada item para máxima compatibilidad con Inventario/App
+    const loteConReglas = seleccionados.map((it) => ({
+      ...it,
+      _actualizarExistente: actualizarExistentes,
+      _reemplazarStock: reemplazarStock,
+      _actualizarPrecio: actualizarPrecio,
+      _actualizarFoto: actualizarFoto,
+    }));
+
+    const res = await onImportarLote(loteConReglas, (actual, total, texto) => {
       setProgresoSubida({ actual, total, texto });
     });
 
     setImportando(false);
     if (res?.ok) {
       reiniciar();
-      onCerrar(res.mensaje || `Se importaron ${seleccionados.length} productos correctamente.`);
+      onCerrar(res.mensaje || `Se procesaron ${seleccionados.length} productos correctamente.`);
     } else {
       setError(res?.error || 'Ocurrió un error al guardar los productos.');
     }
@@ -332,27 +518,27 @@ export default function ImportadorCatalogo({
       ? Math.min(100, Math.round((progresoSubida.actual / progresoSubida.total) * 100))
       : 0;
 
-  return (
+  return createPortal(
     <div
       onClick={() => !importando && !progresoAnalisis.activo && onCerrar()}
-      className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+      className="fixed inset-0 z-[9999] bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-6xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden"
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-6xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden text-slate-900 dark:text-slate-100"
       >
-        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 bg-gradient-to-r from-indigo-600/10 via-amber-500/10 to-transparent">
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 bg-gradient-to-r from-indigo-600/10 via-amber-500/10 to-transparent shrink-0">
           <div className="flex items-center gap-3">
             <div className="p-2.5 rounded-xl bg-amber-500 text-slate-950 shadow-sm">
               <Sparkles className="w-5 h-5" />
             </div>
             <div>
               <h3 className="text-lg font-bold text-slate-800 dark:text-white">
-                Importador Inteligente de Catálogos (Excel y PDF sin límite de páginas)
+                Importador Inteligente de Productos (Multi-PDF, Excel, Fotos y Reemplazo de Stock)
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Soporta catálogos de 250+ páginas, extrae fotos de tarjetas/tablas y detecta códigos,
-                precios y categorías
+                Sube 1 o 2+ PDFs a la vez · Combina fotos y existencias · Si un producto ya existe en
+                inventario, reemplaza su stock sin duplicarlo
               </p>
             </div>
           </div>
@@ -378,6 +564,7 @@ export default function ImportadorCatalogo({
             </div>
           )}
 
+          {/* ZONA DE SUBIDA MULTI-ARCHIVO */}
           {!resultado && !pdfPendiente && !progresoAnalisis.activo && (
             <div
               onDragOver={(e) => {
@@ -388,8 +575,9 @@ export default function ImportadorCatalogo({
               onDrop={(e) => {
                 e.preventDefault();
                 setArrastrando(false);
-                const file = e.dataTransfer.files?.[0];
-                if (file) procesarArchivo(file);
+                if (e.dataTransfer.files?.length > 0) {
+                  procesarListaArchivos(e.dataTransfer.files, false);
+                }
               }}
               className={`border-2 border-dashed rounded-2xl p-10 text-center transition ${
                 arrastrando
@@ -398,42 +586,48 @@ export default function ImportadorCatalogo({
               }`}
             >
               <div className="flex items-center justify-center gap-4 mb-4">
-                <div className="p-3.5 rounded-2xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400">
-                  <FileSpreadsheet className="w-8 h-8" />
-                </div>
                 <div className="p-3.5 rounded-2xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400">
                   <FileText className="w-8 h-8" />
+                </div>
+                <div className="p-3.5 rounded-2xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400">
+                  <FileSpreadsheet className="w-8 h-8" />
                 </div>
               </div>
 
               <h4 className="text-base font-bold text-slate-800 dark:text-white">
-                Arrastra tu catálogo en Excel (.xlsx / .csv) o PDF aquí
+                Arrastra tus 2 PDFs (o Excel / CSV) de productos aquí
               </h4>
-              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-lg mx-auto mt-1.5 leading-relaxed">
-                Para PDFs grandes (como 251 páginas) podrás elegir si analizar todas las páginas de
-                una vez o por bloques de 50 páginas.
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xl mx-auto mt-1.5 leading-relaxed">
+                Puedes seleccionar <strong>varios PDFs a la vez</strong> (ej: catálogo con fotos +
+                listado de existencias) o subir el primero y luego pulsar{' '}
+                <strong>+ Agregar otro PDF</strong>. El sistema detecta los productos que ya existen
+                en inventario ({inventarioActual.length} activos) y actualiza su stock automáticamente.
               </p>
 
               <label className="mt-5 inline-flex items-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold rounded-xl shadow-sm cursor-pointer transition">
                 <Upload className="w-4 h-4" />
-                Seleccionar Catálogo (Excel / PDF)
+                Seleccionar PDF(s) o Excel
                 <input
                   ref={inputFileRef}
                   type="file"
+                  multiple
                   accept=".xlsx,.xls,.csv,.pdf"
-                  onChange={(e) => procesarArchivo(e.target.files?.[0])}
+                  onChange={(e) => procesarListaArchivos(e.target.files, false)}
                   className="hidden"
                 />
               </label>
             </div>
           )}
 
-          {pdfPendiente && !resultado && !progresoAnalisis.activo && (
+          {/* SELECTOR DE PÁGINAS PARA PDF GRANDE */}
+          {pdfPendiente && !progresoAnalisis.activo && (
             <div className="p-6 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-                    Catálogo PDF Detectado
+                    Catálogo PDF Grande Detectado
+                    {colaArchivosRestantes.length > 0 &&
+                      ` (+${colaArchivosRestantes.length} archivo(s) en cola)`}
                   </span>
                   <h4 className="text-base font-extrabold text-slate-800 dark:text-white mt-0.5">
                     {pdfPendiente.file.name} — {pdfPendiente.numPages} páginas
@@ -441,10 +635,13 @@ export default function ImportadorCatalogo({
                 </div>
                 <button
                   type="button"
-                  onClick={reiniciar}
+                  onClick={() => {
+                    if (items.length > 0) setPdfPendiente(null);
+                    else reiniciar();
+                  }}
                   className="px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold rounded-xl cursor-pointer"
                 >
-                  Cambiar archivo
+                  {items.length > 0 ? 'Volver a vista previa' : 'Cambiar archivo'}
                 </button>
               </div>
 
@@ -481,7 +678,9 @@ export default function ImportadorCatalogo({
                     ejecutarAnalisisPdf(
                       pdfPendiente.file,
                       parseInt(paginaInicio, 10) || 1,
-                      parseInt(paginaFin, 10) || pdfPendiente.numPages
+                      parseInt(paginaFin, 10) || pdfPendiente.numPages,
+                      Boolean(pdfPendiente.esAgregar),
+                      colaArchivosRestantes
                     )
                   }
                   className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold rounded-xl shadow-sm cursor-pointer"
@@ -493,8 +692,7 @@ export default function ImportadorCatalogo({
               {bloquesPdf.length > 0 && (
                 <div className="space-y-2">
                   <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                    Atajos rápidos (puedes subir todo de una vez o por bloques de 50 páginas para
-                    revisar y subir más rápido):
+                    Atajos rápidos (puedes analizar todas las páginas de una vez o por bloques de 50):
                   </p>
                   <div className="flex flex-wrap gap-2">
                     <button
@@ -526,6 +724,7 @@ export default function ImportadorCatalogo({
             </div>
           )}
 
+          {/* BARRA DE PROGRESO DE LECTURA */}
           {progresoAnalisis.activo && (
             <div className="py-12 px-6 text-center space-y-4">
               <Loader2 className="w-10 h-10 text-indigo-600 dark:text-indigo-400 animate-spin mx-auto" />
@@ -541,54 +740,73 @@ export default function ImportadorCatalogo({
                 </div>
                 <p className="text-xs text-slate-500">{pctAnalisis}% completado</p>
               </div>
-              {pdfPendiente && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    cancelAnalisisRef.current = true;
-                  }}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold rounded-xl cursor-pointer"
-                >
-                  <StopCircle className="w-4 h-4" /> Detener y usar lo extraído hasta ahora
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  cancelAnalisisRef.current = true;
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold rounded-xl cursor-pointer"
+              >
+                <StopCircle className="w-4 h-4" /> Detener y usar lo extraído hasta ahora
+              </button>
             </div>
           )}
 
-          {resultado && !progresoAnalisis.activo && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="font-bold text-slate-800 dark:text-white">
-                    {resultado.nombreArchivo}
-                  </span>
-                  {resultado.rangoAnalizado && (
-                    <span className="px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold">
-                      Págs. {resultado.rangoAnalizado} / {resultado.totalPaginasPdf}
+          {/* VISTA PREVIA COMBINADA + CRUCE CON INVENTARIO */}
+          {resultado && !pdfPendiente && !progresoAnalisis.activo && (
+            <div className="space-y-3.5">
+              {importando && (
+                <div className="p-4 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-300 dark:border-indigo-800 space-y-2">
+                  <div className="flex justify-between text-xs font-bold text-indigo-800 dark:text-indigo-200">
+                    <span>{progresoSubida.texto || 'Sincronizando productos y fotos...'}</span>
+                    <span>
+                      {progresoSubida.actual}/{progresoSubida.total} ({pctSubida}%)
                     </span>
-                  )}
-                  <span className="px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-semibold">
-                    {items.length} detectados
+                  </div>
+                  <div className="w-full bg-indigo-200 dark:bg-indigo-900 h-2.5 rounded-full overflow-hidden">
+                    <div
+                      className="bg-indigo-600 h-2.5 transition-all duration-200"
+                      style={{ width: `${pctSubida}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Resumen de archivos cargados + botón Agregar 2do PDF */}
+              <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {archivosCargados.map((arch, idx) => (
+                    <span
+                      key={idx}
+                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-semibold text-slate-700 dark:text-slate-200"
+                    >
+                      {arch.nombre} <span className="text-slate-400">({arch.detalle})</span>
+                    </span>
+                  ))}
+                  <span className="px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-bold">
+                    {contadores.total} total
                   </span>
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-semibold">
-                    {items.filter((i) => i.fotoPreview).length} foto(s)
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-bold">
+                    {contadores.nuevos} nuevo(s)
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 font-bold">
+                    {contadores.existentes} ya en inventario
                   </span>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {pdfPendiente && (
-                    <button
-                      type="button"
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold rounded-lg cursor-pointer shadow-xs transition">
+                    <Plus className="w-3.5 h-3.5" /> Agregar otro PDF / Excel
+                    <input
+                      ref={inputAgregarRef}
+                      type="file"
+                      multiple
+                      accept=".xlsx,.xls,.csv,.pdf"
                       disabled={importando}
-                      onClick={() => {
-                        setResultado(null);
-                        setItems([]);
-                      }}
-                      className="px-3 py-1.5 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-xs font-bold rounded-lg cursor-pointer"
-                    >
-                      Elegir otro rango de páginas
-                    </button>
-                  )}
+                      onChange={(e) => procesarListaArchivos(e.target.files, true)}
+                      className="hidden"
+                    />
+                  </label>
 
                   {resultado.tipoArchivo === 'excel' && (
                     <button
@@ -607,14 +825,76 @@ export default function ImportadorCatalogo({
                     onClick={reiniciar}
                     className="px-3 py-1.5 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-lg hover:bg-slate-300 dark:hover:bg-slate-600 cursor-pointer"
                   >
-                    Cambiar archivo
+                    Reiniciar
                   </button>
                 </div>
               </div>
 
+              {/* Reglas de actualización de inventario existente */}
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-900 text-xs">
+                <span className="font-extrabold text-indigo-900 dark:text-indigo-200 flex items-center gap-1.5">
+                  <RefreshCw className="w-3.5 h-3.5" /> Reglas para productos ya existentes:
+                </span>
+
+                <label className="inline-flex items-center gap-1.5 font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={actualizarExistentes}
+                    onChange={(e) => setActualizarExistentes(e.target.checked)}
+                    className="accent-indigo-600 cursor-pointer"
+                  />
+                  <span>Actualizar existentes (no duplicar)</span>
+                </label>
+
+                <label
+                  className={`inline-flex items-center gap-1.5 font-semibold cursor-pointer ${
+                    !actualizarExistentes ? 'opacity-45' : ''
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    disabled={!actualizarExistentes}
+                    checked={reemplazarStock}
+                    onChange={(e) => setReemplazarStock(e.target.checked)}
+                    className="accent-emerald-600 cursor-pointer"
+                  />
+                  <span>Reemplazar stock con el del archivo</span>
+                </label>
+
+                <label
+                  className={`inline-flex items-center gap-1.5 font-semibold cursor-pointer ${
+                    !actualizarExistentes ? 'opacity-45' : ''
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    disabled={!actualizarExistentes}
+                    checked={actualizarPrecio}
+                    onChange={(e) => setActualizarPrecio(e.target.checked)}
+                    className="accent-indigo-600 cursor-pointer"
+                  />
+                  <span>Actualizar precio (si &gt; $0)</span>
+                </label>
+
+                <label
+                  className={`inline-flex items-center gap-1.5 font-semibold cursor-pointer ${
+                    !actualizarExistentes ? 'opacity-45' : ''
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    disabled={!actualizarExistentes}
+                    checked={actualizarFoto}
+                    onChange={(e) => setActualizarFoto(e.target.checked)}
+                    className="accent-indigo-600 cursor-pointer"
+                  />
+                  <span>Actualizar foto (si trae imagen)</span>
+                </label>
+              </div>
+
               {resultado.tipoArchivo === 'excel' && mostrarMapeo && (
-                <div className="p-4 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-900 space-y-3">
-                  <p className="text-xs font-bold text-indigo-900 dark:text-indigo-200">
+                <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3">
+                  <p className="text-xs font-bold text-slate-700 dark:text-slate-200">
                     Verifica dónde va cada columna de tu Excel:
                   </p>
                   <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
@@ -643,7 +923,7 @@ export default function ImportadorCatalogo({
 
               {items.length > 0 && (
                 <div className="space-y-2.5">
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
                     <div className="relative flex-1 min-w-[180px] max-w-xs">
                       <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
                       <input
@@ -659,19 +939,12 @@ export default function ImportadorCatalogo({
                     </div>
 
                     {[
-                      { id: 'todos', label: `Todos (${items.length})` },
-                      {
-                        id: 'con_foto',
-                        label: `Con foto (${items.filter((i) => i.fotoPreview).length})`,
-                      },
-                      {
-                        id: 'sin_foto',
-                        label: `Sin foto (${items.filter((i) => !i.fotoPreview).length})`,
-                      },
-                      {
-                        id: 'sin_precio',
-                        label: `Sin precio (${items.filter((i) => Number(i.precio || 0) <= 0).length})`,
-                      },
+                      { id: 'todos', label: `Todos (${contadores.total})` },
+                      { id: 'actualizar', label: `Actualizar (${contadores.existentes})` },
+                      { id: 'nuevos', label: `Nuevos (${contadores.nuevos})` },
+                      { id: 'con_stock', label: `Con stock (${contadores.conStock})` },
+                      { id: 'con_foto', label: `Con foto (${contadores.conFoto})` },
+                      { id: 'sin_foto', label: `Sin foto (${contadores.sinFoto})` },
                     ].map((f) => (
                       <button
                         key={f.id}
@@ -765,224 +1038,241 @@ export default function ImportadorCatalogo({
 
               {itemsFiltrados.length > 0 && (
                 <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-                  <div className="overflow-x-auto max-h-[42vh]">
+                  <div className="overflow-x-auto max-h-[40vh]">
                     <table className="w-full text-left text-xs">
                       <thead className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 uppercase sticky top-0 z-10">
                         <tr>
-                          <th className="px-3 py-2.5 w-8">OK</th>
-                          <th className="px-3 py-2.5 w-16">Foto</th>
-                          <th className="px-3 py-2.5 min-w-[115px]">Cód / Ref</th>
-                          <th className="px-3 py-2.5 min-w-[190px]">Nombre *</th>
-                          <th className="px-3 py-2.5 min-w-[100px]">Marca</th>
-                          <th className="px-3 py-2.5 min-w-[140px]">Categoría</th>
-                          <th className="px-3 py-2.5 min-w-[95px]">Medida</th>
-                          <th className="px-3 py-2.5 w-24">Precio $</th>
-                          <th className="px-3 py-2.5 w-20">Stock</th>
-                          <th className="px-3 py-2.5 min-w-[150px]">Vehículos</th>
+                          <th className="px-2.5 py-2.5 w-8">OK</th>
+                          <th className="px-2.5 py-2.5 w-24">Acción</th>
+                          <th className="px-2.5 py-2.5 w-14">Foto</th>
+                          <th className="px-2.5 py-2.5 min-w-[115px]">Cód / Ref</th>
+                          <th className="px-2.5 py-2.5 min-w-[190px]">Nombre *</th>
+                          <th className="px-2.5 py-2.5 min-w-[95px]">Marca</th>
+                          <th className="px-2.5 py-2.5 min-w-[130px]">Categoría</th>
+                          <th className="px-2.5 py-2.5 w-24">Precio $</th>
+                          <th className="px-2.5 py-2.5 min-w-[110px]">Stock</th>
                           <th className="px-2 py-2.5 w-8"></th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-900">
-                        {itemsPagina.map((it) => (
-                          <tr
-                            key={it._tempId}
-                            className={
-                              it.seleccionado
-                                ? 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
-                                : 'opacity-45 bg-slate-50/50 dark:bg-slate-950/40'
-                            }
-                          >
-                            <td className="px-3 py-2">
-                              <input
-                                type="checkbox"
-                                checked={it.seleccionado}
-                                onChange={(e) =>
-                                  actualizarItem(it._tempId, 'seleccionado', e.target.checked)
-                                }
-                                className="accent-indigo-600 cursor-pointer"
-                              />
-                            </td>
+                        {itemsPagina.map((it) => {
+                          const esExistente = Boolean(it._productoExistenteId) && actualizarExistentes;
+                          const vaAReemplazarStock =
+                            esExistente &&
+                            reemplazarStock &&
+                            (it.stockDetectado || it.stockModificado || Number(it.stock || 0) > 0);
 
-                            <td className="px-3 py-2">
-                              <label
-                                className="block relative w-12 h-12 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 cursor-pointer group"
-                                title="Clic para cambiar o subir foto"
-                              >
-                                {it.fotoPreview ? (
-                                  <img
-                                    src={it.fotoPreview}
-                                    alt={it.nombre}
-                                    className="w-full h-full object-cover"
-                                  />
-                                ) : (
-                                  <div className="w-full h-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400">
-                                    <ImageIcon className="w-4 h-4" />
-                                  </div>
-                                )}
-                                <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex items-center justify-center text-[10px] text-white font-bold transition">
-                                  Foto
-                                </div>
+                          return (
+                            <tr
+                              key={it._tempId}
+                              className={
+                                it.seleccionado
+                                  ? 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                                  : 'opacity-45 bg-slate-50/50 dark:bg-slate-950/40'
+                              }
+                            >
+                              <td className="px-2.5 py-2">
                                 <input
-                                  type="file"
-                                  accept="image/*"
-                                  onChange={(e) => cambiarFotoItem(it._tempId, e.target.files?.[0])}
-                                  className="hidden"
+                                  type="checkbox"
+                                  checked={it.seleccionado}
+                                  onChange={(e) =>
+                                    actualizarItem(it._tempId, 'seleccionado', e.target.checked)
+                                  }
+                                  className="accent-indigo-600 cursor-pointer"
                                 />
-                              </label>
-                            </td>
+                              </td>
 
-                            <td className="px-2 py-2 space-y-1">
-                              <input
-                                type="text"
-                                placeholder="Código"
-                                value={it.codigo_interno}
-                                onChange={(e) =>
-                                  actualizarItem(
-                                    it._tempId,
-                                    'codigo_interno',
-                                    e.target.value.toUpperCase()
-                                  )
-                                }
-                                className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-mono text-[11px]"
-                              />
-                              <input
-                                type="text"
-                                placeholder="Referencia"
-                                value={it.referencia}
-                                onChange={(e) =>
-                                  actualizarItem(
-                                    it._tempId,
-                                    'referencia',
-                                    e.target.value.toUpperCase()
-                                  )
-                                }
-                                className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-mono text-[11px]"
-                              />
-                            </td>
-
-                            <td className="px-2 py-2 space-y-1">
-                              <input
-                                type="text"
-                                value={it.nombre}
-                                onChange={(e) => actualizarItem(it._tempId, 'nombre', e.target.value)}
-                                className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
-                              />
-                              <input
-                                type="text"
-                                placeholder="Notas..."
-                                value={it.descripcion}
-                                onChange={(e) =>
-                                  actualizarItem(it._tempId, 'descripcion', e.target.value)
-                                }
-                                className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded text-[11px] text-slate-500"
-                              />
-                            </td>
-
-                            <td className="px-2 py-2">
-                              <input
-                                type="text"
-                                placeholder="Marca"
-                                value={it.marca}
-                                onChange={(e) => actualizarItem(it._tempId, 'marca', e.target.value)}
-                                className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
-                              />
-                            </td>
-
-                            <td className="px-2 py-2">
-                              <select
-                                value={it.categoria}
-                                onChange={(e) =>
-                                  actualizarItem(it._tempId, 'categoria', e.target.value)
-                                }
-                                className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
-                              >
-                                {categoriasLista.map((c) => (
-                                  <option key={c} value={c}>
-                                    {c}
-                                  </option>
-                                ))}
-                                {!categoriasLista.includes(it.categoria) && it.categoria && (
-                                  <option value={it.categoria}>{it.categoria}</option>
+                              <td className="px-2 py-2">
+                                {esExistente ? (
+                                  <div className="space-y-0.5">
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 font-extrabold text-[10px]">
+                                      <RefreshCw className="w-2.5 h-2.5" /> ACTUALIZAR
+                                    </span>
+                                    <p className="text-[10px] text-slate-400">
+                                      por {it._matchPor}
+                                    </p>
+                                  </div>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 font-extrabold text-[10px]">
+                                    <PackagePlus className="w-2.5 h-2.5" /> NUEVO
+                                  </span>
                                 )}
-                              </select>
-                            </td>
+                              </td>
 
-                            <td className="px-2 py-2">
-                              <select
-                                value={it.unidad_medida}
-                                onChange={(e) =>
-                                  actualizarItem(it._tempId, 'unidad_medida', e.target.value)
-                                }
-                                className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
-                              >
-                                {unidadesLista.map((u) => (
-                                  <option key={u} value={u}>
-                                    {u}
-                                  </option>
-                                ))}
-                                {!unidadesLista.includes(it.unidad_medida) && it.unidad_medida && (
-                                  <option value={it.unidad_medida}>{it.unidad_medida}</option>
+                              <td className="px-2 py-2">
+                                <label
+                                  className="block relative w-11 h-11 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 cursor-pointer group"
+                                  title="Clic para cambiar o subir foto"
+                                >
+                                  {it.fotoPreview ? (
+                                    <img
+                                      src={it.fotoPreview}
+                                      alt={it.nombre}
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    <div className="w-full h-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400">
+                                      <ImageIcon className="w-4 h-4" />
+                                    </div>
+                                  )}
+                                  <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex items-center justify-center text-[10px] text-white font-bold transition">
+                                    Foto
+                                  </div>
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    onChange={(e) => cambiarFotoItem(it._tempId, e.target.files?.[0])}
+                                    className="hidden"
+                                  />
+                                </label>
+                              </td>
+
+                              <td className="px-1.5 py-2 space-y-1">
+                                <input
+                                  type="text"
+                                  placeholder="Código"
+                                  value={it.codigo_interno}
+                                  onChange={(e) =>
+                                    actualizarItem(
+                                      it._tempId,
+                                      'codigo_interno',
+                                      e.target.value.toUpperCase()
+                                    )
+                                  }
+                                  className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-mono text-[11px]"
+                                />
+                                <input
+                                  type="text"
+                                  placeholder="Referencia"
+                                  value={it.referencia}
+                                  onChange={(e) =>
+                                    actualizarItem(
+                                      it._tempId,
+                                      'referencia',
+                                      e.target.value.toUpperCase()
+                                    )
+                                  }
+                                  className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-mono text-[11px]"
+                                />
+                              </td>
+
+                              <td className="px-1.5 py-2 space-y-1">
+                                <input
+                                  type="text"
+                                  value={it.nombre}
+                                  onChange={(e) =>
+                                    actualizarItem(it._tempId, 'nombre', e.target.value)
+                                  }
+                                  className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
+                                />
+                                <input
+                                  type="text"
+                                  placeholder="Notas / Vehículos..."
+                                  value={it.descripcion}
+                                  onChange={(e) =>
+                                    actualizarItem(it._tempId, 'descripcion', e.target.value)
+                                  }
+                                  className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded text-[11px] text-slate-500"
+                                />
+                              </td>
+
+                              <td className="px-1.5 py-2">
+                                <input
+                                  type="text"
+                                  placeholder="Marca"
+                                  value={it.marca}
+                                  onChange={(e) =>
+                                    actualizarItem(it._tempId, 'marca', e.target.value)
+                                  }
+                                  className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
+                                />
+                              </td>
+
+                              <td className="px-1.5 py-2">
+                                <select
+                                  value={it.categoria}
+                                  onChange={(e) =>
+                                    actualizarItem(it._tempId, 'categoria', e.target.value)
+                                  }
+                                  className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
+                                >
+                                  {categoriasLista.map((c) => (
+                                    <option key={c} value={c}>
+                                      {c}
+                                    </option>
+                                  ))}
+                                  {!categoriasLista.includes(it.categoria) && it.categoria && (
+                                    <option value={it.categoria}>{it.categoria}</option>
+                                  )}
+                                </select>
+                              </td>
+
+                              <td className="px-1.5 py-2">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  min="0"
+                                  value={it.precio}
+                                  onChange={(e) =>
+                                    actualizarItem(
+                                      it._tempId,
+                                      'precio',
+                                      parseFloat(e.target.value) || 0
+                                    )
+                                  }
+                                  className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
+                                />
+                                {esExistente && it._precioActual !== null && (
+                                  <p className="text-[10px] text-slate-400 mt-0.5">
+                                    Actual: ${Number(it._precioActual).toFixed(2)}
+                                  </p>
                                 )}
-                              </select>
-                            </td>
+                              </td>
 
-                            <td className="px-2 py-2">
-                              <input
-                                type="number"
-                                step="0.01"
-                                min="0"
-                                value={it.precio}
-                                onChange={(e) =>
-                                  actualizarItem(it._tempId, 'precio', parseFloat(e.target.value) || 0)
-                                }
-                                className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
-                              />
-                            </td>
+                              <td className="px-1.5 py-2">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  value={it.stock}
+                                  onChange={(e) =>
+                                    actualizarItem(
+                                      it._tempId,
+                                      'stock',
+                                      parseInt(e.target.value, 10) || 0
+                                    )
+                                  }
+                                  className={`w-full px-2 py-1 border rounded font-bold ${
+                                    vaAReemplazarStock
+                                      ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-400 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300'
+                                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700'
+                                  }`}
+                                />
+                                {esExistente && it._stockActual !== null && (
+                                  <p className="text-[10px] mt-0.5 font-semibold text-slate-500">
+                                    {vaAReemplazarStock ? (
+                                      <span className="text-emerald-600 dark:text-emerald-400">
+                                        {it._stockActual} → {it.stock}
+                                      </span>
+                                    ) : (
+                                      <span>Conserva: {it._stockActual}</span>
+                                    )}
+                                  </p>
+                                )}
+                              </td>
 
-                            <td className="px-2 py-2">
-                              <input
-                                type="number"
-                                min="0"
-                                value={it.stock}
-                                onChange={(e) =>
-                                  actualizarItem(
-                                    it._tempId,
-                                    'stock',
-                                    parseInt(e.target.value, 10) || 0
-                                  )
-                                }
-                                className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded font-semibold"
-                              />
-                            </td>
-
-                            <td className="px-2 py-2">
-                              <input
-                                type="text"
-                                placeholder="Vehículos"
-                                value={it.vehiculos_compatibles}
-                                onChange={(e) =>
-                                  actualizarItem(
-                                    it._tempId,
-                                    'vehiculos_compatibles',
-                                    e.target.value
-                                  )
-                                }
-                                className="w-full px-2 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded"
-                              />
-                            </td>
-
-                            <td className="px-2 py-2 text-right">
-                              <button
-                                type="button"
-                                onClick={() => eliminarItem(it._tempId)}
-                                className="p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 rounded cursor-pointer"
-                                title="Quitar fila"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
+                              <td className="px-1.5 py-2 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => eliminarItem(it._tempId)}
+                                  className="p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/50 rounded cursor-pointer"
+                                  title="Quitar fila"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -1019,41 +1309,36 @@ export default function ImportadorCatalogo({
                   )}
                 </div>
               )}
-
-              {importando && (
-                <div className="p-4 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900 space-y-2">
-                  <div className="flex justify-between text-xs font-semibold text-indigo-800 dark:text-indigo-200">
-                    <span>{progresoSubida.texto || 'Subiendo productos y fotos...'}</span>
-                    <span>
-                      {progresoSubida.actual}/{progresoSubida.total} ({pctSubida}%)
-                    </span>
-                  </div>
-                  <div className="w-full bg-indigo-200 dark:bg-indigo-900 h-2 rounded-full overflow-hidden">
-                    <div
-                      className="bg-indigo-600 h-2 transition-all duration-200"
-                      style={{ width: `${pctSubida}%` }}
-                    />
-                  </div>
-                </div>
-              )}
             </div>
           )}
         </div>
 
-        <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-950/50">
+        <div className="px-6 py-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-950/50 shrink-0">
           <div className="text-xs text-slate-500 dark:text-slate-400">
             {seleccionados.length > 0 ? (
               <span>
-                Listos para importar:{' '}
+                Se procesarán{' '}
                 <strong className="text-slate-800 dark:text-white">{seleccionados.length}</strong>{' '}
-                producto(s) ·{' '}
+                producto(s):{' '}
                 <strong className="text-emerald-600 dark:text-emerald-400">
-                  {fotosEnSeleccion}
-                </strong>{' '}
-                con foto
+                  {actualizarExistentes ? nuevosEnSeleccion : seleccionados.length} nuevos
+                </strong>
+                {actualizarExistentes && existentesEnSeleccion > 0 && (
+                  <>
+                    {' '}
+                    ·{' '}
+                    <strong className="text-amber-600 dark:text-amber-400">
+                      {existentesEnSeleccion} a actualizar
+                    </strong>
+                  </>
+                )}{' '}
+                ·{' '}
+                <strong className="text-indigo-600 dark:text-indigo-400">
+                  {fotosEnSeleccion} con foto
+                </strong>
               </span>
             ) : (
-              <span>Soporta archivos Excel (.xlsx/.csv) con imágenes y catálogos PDF grandes</span>
+              <span>Soporta 2+ archivos PDF y Excel combinados con reemplazo automático de stock</span>
             )}
           </div>
 
@@ -1077,17 +1362,18 @@ export default function ImportadorCatalogo({
             >
               {importando ? (
                 <>
-                  <Loader2 className="w-4 h-4 animate-spin" /> Subiendo...
+                  <Loader2 className="w-4 h-4 animate-spin" /> Sincronizando ({pctSubida}%)...
                 </>
               ) : (
                 <>
-                  <Check className="w-4 h-4" /> Importar {seleccionados.length} Producto(s)
+                  <Check className="w-4 h-4" /> Aplicar {seleccionados.length} Producto(s)
                 </>
               )}
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

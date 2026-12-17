@@ -568,7 +568,7 @@ export default function Inventario({
           .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
           .card { border: 1px solid #cbd5e1; border-radius: 10px; padding: 12px; display: flex; gap: 12px; page-break-inside: avoid; }
           .img-box { width: 100px; height: 100px; border-radius: 8px; overflow: hidden; border: 1px solid #e2e8f0; flex-shrink: 0; display: flex; align-items: center; justify-content: center; background: #f8fafc; }
-          .img-box img { width: 100%; height: 100%; object-fit: contain; }
+          .img-box img { max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; }
           .no-img { font-size: 10px; color: #94a3b8; font-weight: bold; }
           .info { flex: 1; min-width: 0; }
           .badges { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 5px; }
@@ -1460,7 +1460,7 @@ export default function Inventario({
                         alt={prod.nombre}
                         loading="lazy"
                         decoding="async"
-                        className="max-w-full max-h-full object-contain"
+                        className="max-w-full max-h-full w-auto h-auto object-contain"
                       />
                     ) : (
                       <ImageIcon className="w-12 h-12 text-slate-300 dark:text-slate-700" />
@@ -1962,7 +1962,7 @@ export default function Inventario({
                   <img
                     src={fichaProd.foto_url}
                     alt={fichaProd.nombre}
-                    className="w-full max-h-80 object-contain"
+                    className="max-w-full max-h-80 w-auto h-auto object-contain"
                   />
                 ) : (
                   <div className="text-center text-slate-400 p-6">

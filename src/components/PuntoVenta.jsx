@@ -482,7 +482,7 @@ export default function PuntoVenta({
                             alt={prod.nombre}
                             loading="lazy"
                             decoding="async"
-                            className="max-w-full max-h-full object-contain"
+                            className="max-w-full max-h-full w-auto h-auto object-contain"
                           />
                         </button>
                       ) : (
@@ -997,11 +997,13 @@ export default function PuntoVenta({
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <img
-              src={fotoAmpliada.foto_url}
-              alt={fotoAmpliada.nombre}
-              className="w-full max-h-[70vh] object-contain bg-white dark:bg-slate-950 p-3"
-            />
+            <div className="bg-white dark:bg-slate-950 p-4 flex items-center justify-center min-h-60">
+              <img
+                src={fotoAmpliada.foto_url}
+                alt={fotoAmpliada.nombre}
+                className="max-w-full max-h-[70vh] w-auto h-auto object-contain"
+              />
+            </div>
             {fotoAmpliada.vehiculos_compatibles && (
               <div className="px-4 py-2.5 text-xs text-indigo-700 dark:text-indigo-300 border-t border-slate-200 dark:border-slate-800">
                 <strong>Vehículos:</strong> {fotoAmpliada.vehiculos_compatibles}

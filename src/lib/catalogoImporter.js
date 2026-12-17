@@ -881,7 +881,7 @@ export function construirProductosDesdeFilas(filasCrudas, mapeo, categoriasDispo
 }
 
 // ============================================================================
-// PDF: EXTRACCIÓN NATIVA DE IMÁGENES EN CALIDAD ORIGINAL + RESPALDO HD 3.0x
+// PDF: EXTRACCIÓN NATIVA SIN PÉRDIDA (PNG <= 600px / JPEG 96%) + RESPALDO 4.0x
 // ============================================================================
 async function cerrarPdfSeguro(pdf, loadingTask) {
   try {
@@ -948,33 +948,89 @@ function esImagenEnBlanco(ctx, w, h) {
   }
 }
 
-function obtenerObjetoImagenPdf(pagina, imgName) {
-  if (!imgName || typeof imgName !== 'string') return null;
-  try {
-    const principal = imgName.startsWith('g_') ? pagina.commonObjs : pagina.objs;
-    if (principal && typeof principal.has === 'function' && principal.has(imgName)) {
-      return principal.get(imgName);
-    }
-    const secundario = imgName.startsWith('g_') ? pagina.objs : pagina.commonObjs;
-    if (secundario && typeof secundario.has === 'function' && secundario.has(imgName)) {
-      return secundario.get(imgName);
-    }
-  } catch {
-    return null;
-  }
-  return null;
+async function guardarCanvasAltaCalidad(canvas, nombreBase) {
+  const maxDim = Math.max(canvas.width, canvas.height);
+  // PNG sin pérdida para imágenes <= 600px (evita el pixelado por doble compresión JPEG)
+  // JPEG 96% para fotos grandes > 600px para mantener nitidez con peso controlado
+  const usarPng = maxDim <= 600;
+  const mime = usarPng ? 'image/png' : 'image/jpeg';
+  const ext = usarPng ? 'png' : 'jpg';
+
+  const blob = await new Promise((resolve) =>
+    usarPng ? canvas.toBlob(resolve, 'image/png') : canvas.toBlob(resolve, 'image/jpeg', 0.96)
+  );
+  if (!blob || blob.size < 600) return null;
+
+  const nombreFinal = `${nombreBase.replace(/\.[a-z0-9]+$/i, '')}.${ext}`;
+  const file = new File([blob], nombreFinal, { type: mime });
+  return {
+    file,
+    previewUrl: URL.createObjectURL(file),
+    width: canvas.width,
+    height: canvas.height,
+  };
 }
 
-// Extrae la imagen original incrustada en el PDF sin pasar por recorte de baja resolución
-async function extraerImagenNativaPdf(pagina, caja, nombreArchivo) {
-  if (caja.rotada || caja.volteada) return null;
+function obtenerObjetoImagenPdfAsync(pagina, imgName) {
+  if (!imgName || typeof imgName !== 'string') return Promise.resolve(null);
+  const stores = imgName.startsWith('g_')
+    ? [pagina.commonObjs, pagina.objs]
+    : [pagina.objs, pagina.commonObjs];
 
-  const imgObj = caja.inlineImg || obtenerObjetoImagenPdf(pagina, caja.imgName);
+  for (const store of stores) {
+    if (!store) continue;
+    try {
+      if (typeof store.has === 'function' && store.has(imgName)) {
+        const val = store.get(imgName);
+        if (val) return Promise.resolve(val);
+      }
+    } catch {
+      // continuar con el siguiente almacén
+    }
+  }
+
+  return new Promise((resolve) => {
+    let terminado = false;
+    const timer = setTimeout(() => {
+      if (!terminado) {
+        terminado = true;
+        resolve(null);
+      }
+    }, 200);
+
+    try {
+      const store = imgName.startsWith('g_') ? pagina.commonObjs : pagina.objs;
+      if (store && typeof store.get === 'function') {
+        store.get(imgName, (obj) => {
+          if (!terminado) {
+            terminado = true;
+            clearTimeout(timer);
+            resolve(obj || null);
+          }
+        });
+      } else {
+        clearTimeout(timer);
+        resolve(null);
+      }
+    } catch {
+      clearTimeout(timer);
+      resolve(null);
+    }
+  });
+}
+
+// Extrae la imagen original exacta incrustada en el PDF sin pasar por recorte de página
+async function extraerImagenNativaPdf(pagina, caja, nombreBase) {
+  if (caja.rotada) return null;
+
+  const imgObj = caja.inlineImg || (await obtenerObjetoImagenPdfAsync(pagina, caja.imgName));
   if (!imgObj) return null;
 
   const fuenteDirecta =
-    imgObj.bitmap ||
-    (typeof ImageBitmap !== 'undefined' && imgObj instanceof ImageBitmap ? imgObj : null) ||
+    (imgObj.bitmap && imgObj.bitmap.width > 0 ? imgObj.bitmap : null) ||
+    (typeof ImageBitmap !== 'undefined' && imgObj instanceof ImageBitmap && imgObj.width > 0
+      ? imgObj
+      : null) ||
     (typeof HTMLImageElement !== 'undefined' && imgObj instanceof HTMLImageElement ? imgObj : null) ||
     (typeof HTMLCanvasElement !== 'undefined' && imgObj instanceof HTMLCanvasElement ? imgObj : null);
 
@@ -983,13 +1039,13 @@ async function extraerImagenNativaPdf(pagina, caja, nombreArchivo) {
 
   if (srcW < 36 || srcH < 36) return null;
 
-  // Verificar que la relación de aspecto coincida con la caja dibujada en la página
+  // Verificar relación de aspecto coherente
   const ratioNat = srcW / srcH;
   const ratioBox = caja.w / caja.h;
-  if (ratioNat / ratioBox > 2.2 || ratioBox / ratioNat > 2.2) return null;
+  if (ratioNat / ratioBox > 2.4 || ratioBox / ratioNat > 2.4) return null;
 
-  // Conservar 100% de la resolución nativa del PDF (solo limitar imágenes gigantes a 1200px)
-  const escala = Math.min(1, 1200 / Math.max(srcW, srcH));
+  // Conservar resolución nativa exacta (solo limitar fotos gigantes > 1600px)
+  const escala = Math.min(1, 1600 / Math.max(srcW, srcH));
   const tw = Math.max(32, Math.round(srcW * escala));
   const th = Math.max(32, Math.round(srcH * escala));
 
@@ -1002,12 +1058,19 @@ async function extraerImagenNativaPdf(pagina, caja, nombreArchivo) {
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, tw, th);
 
+  // Corregir orientación si la imagen viene volteada horizontal o verticalmente en el PDF
+  if (caja.flipX || caja.flipY) {
+    ctx.save();
+    ctx.translate(caja.flipX ? tw : 0, caja.flipY ? th : 0);
+    ctx.scale(caja.flipX ? -1 : 1, caja.flipY ? -1 : 1);
+  }
+
   let rawCanvas = null;
 
   try {
     if (fuenteDirecta) {
       ctx.drawImage(fuenteDirecta, 0, 0, tw, th);
-    } else if (imgObj.data && imgObj.data.length > 0) {
+    } else if (imgObj.data && imgObj.data.length > 0 && imgObj.kind !== 1) {
       const totalPx = srcW * srcH;
       const src = imgObj.data;
       rawCanvas = document.createElement('canvas');
@@ -1044,13 +1107,12 @@ async function extraerImagenNativaPdf(pagina, caja, nombreArchivo) {
       return null;
     }
 
+    if (caja.flipX || caja.flipY) ctx.restore();
     if (esImagenEnBlanco(ctx, tw, th)) return null;
 
-    const blob = await new Promise((resolve) => tempCanvas.toBlob(resolve, 'image/jpeg', 0.94));
-    if (!blob || blob.size < 900) return null;
-
-    const file = new File([blob], nombreArchivo, { type: 'image/jpeg' });
-    return { file, previewUrl: URL.createObjectURL(file) };
+    const guardado = await guardarCanvasAltaCalidad(tempCanvas, nombreBase);
+    if (!guardado) return null;
+    return { ...guardado, origenFoto: 'nativa' };
   } catch {
     return null;
   } finally {
@@ -1063,7 +1125,7 @@ async function extraerImagenNativaPdf(pagina, caja, nombreArchivo) {
   }
 }
 
-async function recortarCajaDeCanvas(offCanvas, box, nombreArchivo, factorEscala = 1) {
+async function recortarCajaDeCanvas(offCanvas, box, nombreBase, factorEscala = 1) {
   const sx = Math.max(0, Math.floor(box.minX * factorEscala));
   const sy = Math.max(0, Math.floor(box.minY * factorEscala));
   const ex = Math.min(offCanvas.width, Math.ceil(box.maxX * factorEscala));
@@ -1073,7 +1135,7 @@ async function recortarCajaDeCanvas(offCanvas, box, nombreArchivo, factorEscala 
 
   if (sw < 28 || sh < 28) return null;
 
-  const escala = Math.min(1, 1200 / Math.max(sw, sh));
+  const escala = Math.min(1, 1600 / Math.max(sw, sh));
   const tw = Math.max(24, Math.round(sw * escala));
   const th = Math.max(24, Math.round(sh * escala));
 
@@ -1093,13 +1155,14 @@ async function recortarCajaDeCanvas(offCanvas, box, nombreArchivo, factorEscala 
     return null;
   }
 
-  const blob = await new Promise((resolve) => tempCanvas.toBlob(resolve, 'image/jpeg', 0.94));
-  tempCanvas.width = 0;
-  tempCanvas.height = 0;
-
-  if (!blob || blob.size < 900) return null;
-  const file = new File([blob], nombreArchivo, { type: 'image/jpeg' });
-  return { file, previewUrl: URL.createObjectURL(file) };
+  try {
+    const guardado = await guardarCanvasAltaCalidad(tempCanvas, nombreBase);
+    if (!guardado) return null;
+    return { ...guardado, origenFoto: 'hd4x' };
+  } finally {
+    tempCanvas.width = 0;
+    tempCanvas.height = 0;
+  }
 }
 
 function calcularSolapamiento(a, b) {
@@ -1167,7 +1230,8 @@ async function detectarCajasImagenPaginaPdf(pagina, viewport) {
       if (ratio > 5.5 || ratio < 1 / 5.5) continue;
 
       const rotada = Math.abs(matCanvas[1]) > 0.05 || Math.abs(matCanvas[2]) > 0.05;
-      const volteada = matCanvas[0] < 0 || matCanvas[3] > 0;
+      const flipX = matCanvas[0] < 0;
+      const flipY = matCanvas[3] > 0;
 
       const nuevaCaja = {
         minX,
@@ -1184,7 +1248,8 @@ async function detectarCajasImagenPaginaPdf(pagina, viewport) {
             ? args[0]
             : null,
         rotada,
-        volteada,
+        flipX,
+        flipY,
       };
 
       const duplicada = cajas.find((c) => calcularSolapamiento(c, nuevaCaja) > 0.65);
@@ -1600,6 +1665,7 @@ export async function analizarCatalogoPdf(
   let totalImagenes = 0;
   let paginasProcesadas = 0;
   let columnasTablaActivas = null;
+  let logsFotos = 0;
 
   try {
     for (let p = inicio; p <= fin; p++) {
@@ -1615,7 +1681,7 @@ export async function analizarCatalogoPdf(
       }
 
       const ESCALA_BASE = 1.5;
-      const ESCALA_HD = 3.0;
+      const ESCALA_HD = 4.0;
       const pagina = await pdf.getPage(p);
       const viewport = pagina.getViewport({ scale: ESCALA_BASE });
       let offCanvas = null;
@@ -1640,20 +1706,25 @@ export async function analizarCatalogoPdf(
 
           for (let idx = 0; idx < cajasImagen.length; idx++) {
             const caja = cajasImagen[idx];
-            const nombreFoto = `pdf_p${p}_img_${idx + 1}.jpg`;
-            const nativa = await extraerImagenNativaPdf(pagina, caja, nombreFoto);
+            const nombreBase = `pdf_p${p}_img_${idx + 1}`;
+            const nativa = await extraerImagenNativaPdf(pagina, caja, nombreBase);
             if (nativa) {
+              if (logsFotos < 5) {
+                console.info(
+                  `[PDF Foto #${++logsFotos}] Extraída NATIVA: ${nativa.width}x${nativa.height}px (${nativa.file.type})`
+                );
+              }
               imagenesPag.push({
                 ...caja,
                 ...nativa,
                 usada: false,
               });
             } else {
-              cajasFallback.push({ caja, nombreFoto });
+              cajasFallback.push({ caja, nombreBase });
             }
           }
 
-          // Si alguna imagen vino rotada o con máscara y no pudo extraerse nativa, recortarla en HD (3.0x)
+          // Respaldo Ultra-HD (4.0x ≈ 288 DPI) solo para fotos rotadas o con máscara especial
           if (cajasFallback.length > 0) {
             const vpHd = pagina.getViewport({ scale: ESCALA_HD });
             hdCanvas = document.createElement('canvas');
@@ -1663,9 +1734,14 @@ export async function analizarCatalogoPdf(
             await pagina.render({ canvasContext: hdCtx, viewport: vpHd }).promise;
 
             const factor = ESCALA_HD / ESCALA_BASE;
-            for (const { caja, nombreFoto } of cajasFallback) {
-              const recorte = await recortarCajaDeCanvas(hdCanvas, caja, nombreFoto, factor);
+            for (const { caja, nombreBase } of cajasFallback) {
+              const recorte = await recortarCajaDeCanvas(hdCanvas, caja, nombreBase, factor);
               if (recorte) {
+                if (logsFotos < 5) {
+                  console.info(
+                    `[PDF Foto #${++logsFotos}] Extraída HD 4x: ${recorte.width}x${recorte.height}px (${recorte.file.type})`
+                  );
+                }
                 imagenesPag.push({
                   ...caja,
                   ...recorte,
